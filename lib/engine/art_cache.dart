@@ -23,6 +23,10 @@ class AlbumArtCache {
 
   Uint8List? getCached(String path) => _cache[path];
 
+  void clear() {
+    _cache.clear();
+  }
+
   Future<Uint8List?> load(String path) {
     if (_cache.containsKey(path)) {
       final val = _cache.remove(path);

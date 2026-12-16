@@ -7,11 +7,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.WindowManager
 import java.io.File
@@ -125,6 +129,24 @@ class MainActivity : FlutterActivity() {
         }
         registerReceiver(audioRouteReceiver, routeFilter)
 
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val h = Handler(Looper.getMainLooper())
+            am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    methodChannel?.invokeMethod("onSmartAudioContext", globalDspHelper.detectAudioContext(this@MainActivity))
+                }
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    methodChannel?.invokeMethod("onSmartAudioContext", globalDspHelper.detectAudioContext(this@MainActivity))
+                }
+            }, h)
+            am.registerAudioPlaybackCallback(object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                    methodChannel?.invokeMethod("onSmartAudioContext", globalDspHelper.detectAudioContext(this@MainActivity))
+                }
+            }, h)
+        }
+
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "scanAudioTracks" -> result.success(scanMediaStore())
@@ -151,6 +173,13 @@ class MainActivity : FlutterActivity() {
                     setCallRingBoostSafe(enable)
                     result.success(true)
                 }
+                "setDeviceBoosts" -> {
+                    val callBoost = call.argument<Boolean>("callBoost") ?: false
+                    val ringBoost = call.argument<Boolean>("ringBoost") ?: false
+                    setDeviceBoostsSafe(callBoost, ringBoost)
+                    result.success(true)
+                }
+                "getSmartAudioContext" -> result.success(globalDspHelper.detectAudioContext(this))
                 "getAudioSystemInfo" -> result.success(getAudioSystemInfo())
                 "setMusicVolume" -> {
                     val percent = (call.argument<Double>("percent") ?: 75.0).coerceIn(0.0, 100.0)
@@ -177,7 +206,8 @@ class MainActivity : FlutterActivity() {
                     val bass = call.argument<Int>("bassStrength") ?: 0
                     val virt = call.argument<Int>("virtualizerStrength") ?: 0
                     val loud = call.argument<Int>("loudnessMb") ?: 0
-                    globalDspHelper.applyGlobal(enabled, bands, bass, virt, loud)
+                    val reverbPreset = call.argument<Int>("reverbPreset") ?: 0
+                    globalDspHelper.applyGlobal(enabled, bands, bass, virt, loud, reverbPreset)
                     result.success(true)
                 }
                 "isLauncherIconVisible" -> {
@@ -351,14 +381,20 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun setCallRingBoostSafe(enable: Boolean) {
-        if (!enable) return
+        setDeviceBoostsSafe(enable, enable)
+    }
+
+    private fun setDeviceBoostsSafe(callBoost: Boolean, ringBoost: Boolean) {
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
         try {
-            val maxRing = am.getStreamMaxVolume(AudioManager.STREAM_RING)
-            am.setStreamVolume(AudioManager.STREAM_RING, maxRing, 0)
-            val maxCall = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxCall, 0)
+            if (callBoost) {
+                val maxCall = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+                am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxCall, 0)
+            }
+            if (ringBoost && am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                val maxRing = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+                am.setStreamVolume(AudioManager.STREAM_RING, maxRing, 0)
+            }
         } catch (_: Exception) {}
     }
 

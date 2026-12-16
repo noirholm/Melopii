@@ -1,13 +1,111 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../data/presets.dart';
 import '../engine/art_cache.dart';
 import '../theme/soundwebs_theme.dart';
 import '../widgets/morphing_player.dart';
 import '../widgets/wave_seekbar.dart';
 import 'library_tab.dart';
 
-class SettingsTab extends StatelessWidget {
+enum GlobalMediaFxMode { off, followMain, custom }
+
+enum SmartEngineMode { auto, custom }
+
+class SmartProfile {
+  final String key;
+  final String label;
+  final List<double> bands;
+  final double bass;
+  final double treble;
+  final double virtualize;
+
+  const SmartProfile({
+    required this.key,
+    required this.label,
+    required this.bands,
+    this.bass = 50.0,
+    this.treble = 50.0,
+    this.virtualize = 20.0,
+  });
+
+  SmartProfile copyWith({
+    List<double>? bands,
+    double? bass,
+    double? treble,
+    double? virtualize,
+  }) =>
+      SmartProfile(
+        key: key,
+        label: label,
+        bands: bands ?? List<double>.from(this.bands),
+        bass: bass ?? this.bass,
+        treble: treble ?? this.treble,
+        virtualize: virtualize ?? this.virtualize,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'key': key,
+        'label': label,
+        'bands': bands,
+        'bass': bass,
+        'treble': treble,
+        'virtualize': virtualize,
+      };
+
+  static SmartProfile fromJson(Map<String, dynamic> m, SmartProfile fallback) {
+    final raw = (m['bands'] as List<dynamic>?)?.map((e) => (e as num).toDouble()).toList();
+    return SmartProfile(
+      key: m['key'] as String? ?? fallback.key,
+      label: m['label'] as String? ?? fallback.label,
+      bands: (raw != null && raw.length == 10) ? raw : List<double>.from(fallback.bands),
+      bass: (m['bass'] as num?)?.toDouble() ?? fallback.bass,
+      treble: (m['treble'] as num?)?.toDouble() ?? fallback.treble,
+      virtualize: (m['virtualize'] as num?)?.toDouble() ?? fallback.virtualize,
+    );
+  }
+}
+
+final Map<String, SmartProfile> kDefaultSmartProfiles = {
+  'src_music': const SmartProfile(key: 'src_music', label: 'Music', bands: [2.0, 1.5, 0.5, 0.0, 0.0, 0.5, 1.5, 2.5, 2.0, 1.5], bass: 54, treble: 56, virtualize: 25),
+  'src_movie': const SmartProfile(key: 'src_movie', label: 'Movie / Video', bands: [4.5, 3.5, 1.5, -0.5, 1.0, 2.5, 3.0, 2.0, 1.5, 1.0], bass: 64, treble: 58, virtualize: 72),
+  'src_game': const SmartProfile(key: 'src_game', label: 'Gaming', bands: [3.5, 2.5, 0.0, -1.0, 0.5, 2.0, 3.5, 4.5, 4.0, 2.5], bass: 58, treble: 66, virtualize: 82),
+  'src_podcast': const SmartProfile(key: 'src_podcast', label: 'Podcast / Voice', bands: [-4.0, -3.0, -1.0, 1.5, 3.5, 4.5, 3.5, 1.5, 0.0, -1.5], bass: 38, treble: 58, virtualize: 10),
+  'src_social': const SmartProfile(key: 'src_social', label: 'Social / Reels', bands: [1.5, 1.0, 0.5, 0.5, 1.5, 2.0, 2.0, 1.5, 1.0, 0.5], bass: 54, treble: 54, virtualize: 35),
+  'src_calls': const SmartProfile(key: 'src_calls', label: 'Voice Call', bands: [-5.0, -3.5, 0.0, 2.5, 4.5, 5.0, 4.0, 2.0, 0.0, -2.0], bass: 35, treble: 60, virtualize: 0),
+  'out_earphones': const SmartProfile(key: 'out_earphones', label: 'Earphones', bands: [2.5, 2.0, 0.5, -0.5, 0.0, 0.5, 1.5, 2.5, 2.0, 1.5], bass: 55, treble: 55, virtualize: 28),
+  'out_headphones': const SmartProfile(key: 'out_headphones', label: 'Headphones', bands: [1.5, 1.0, 0.5, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.0], bass: 52, treble: 54, virtualize: 45),
+  'out_airbuds': const SmartProfile(key: 'out_airbuds', label: 'Airbuds / AirPods', bands: [4.0, 3.0, 1.0, -0.5, 0.5, 1.0, 2.0, 2.5, 2.5, 2.0], bass: 60, treble: 56, virtualize: 38),
+  'out_speaker': const SmartProfile(key: 'out_speaker', label: 'External Speaker', bands: [3.0, 2.0, 1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 2.0, 1.5], bass: 58, treble: 56, virtualize: 40),
+  'out_device_speaker': const SmartProfile(key: 'out_device_speaker', label: 'Device Speaker', bands: [-3.0, 0.0, 2.5, 3.5, 3.0, 2.5, 3.0, 3.5, 2.5, 1.0], bass: 46, treble: 60, virtualize: 20),
+  'out_earpiece': const SmartProfile(key: 'out_earpiece', label: 'Earpiece', bands: [-6.0, -4.0, 0.0, 3.0, 4.5, 5.0, 3.5, 1.5, -1.0, -3.0], bass: 30, treble: 58, virtualize: 0),
+};
+
+class SettingsTab extends StatefulWidget {
   final bool globalDsp;
-  final bool callRingBoost;
+  final GlobalMediaFxMode globalMediaFxMode;
+  final bool callBooster;
+  final bool ringtoneBooster;
+  final List<double> customGlobalBands;
+  final double customGlobalPreamp;
+  final double customGlobalBass;
+  final double customGlobalTreble;
+  final double customGlobalBalance;
+  final double customGlobalVirtualize;
+  final double customGlobalReverbMix;
+  final double customGlobalRotation3d;
+  final double customGlobalPitch;
+  final double customGlobalLoudness;
+  final bool customGlobalBoost;
+  final bool customGlobalOptimize;
+
+  final bool smartEngineEnabled;
+  final SmartEngineMode smartEngineMode;
+  final String detectedSourceType;
+  final String detectedSourceLabel;
+  final String detectedOutputType;
+  final String detectedOutputLabel;
+  final Map<String, SmartProfile> smartCustomProfiles;
+
   final bool visEnabled;
   final double visOpacity;
   final bool launcherIconVisible;
@@ -37,8 +135,36 @@ class SettingsTab extends StatelessWidget {
   final int libraryCount;
   final int? sleepMinutesRemaining;
 
+  // Poweramp-style extra audio & playback settings
+  final bool dvcEnabled;
+  final bool replayGainEnabled;
+  final bool fadeOnPlayPause;
+  final int bufferSizeMs;
+  final String resamplerQuality;
+
   final ValueChanged<bool> onGlobalDspChanged;
+  final ValueChanged<GlobalMediaFxMode>? onGlobalMediaFxModeChanged;
   final ValueChanged<bool> onCallRingBoostChanged;
+  final ValueChanged<bool>? onCallBoosterChanged;
+  final ValueChanged<bool>? onRingtoneBoosterChanged;
+  final void Function(int band, double gain)? onCustomGlobalBandChanged;
+  final ValueChanged<double>? onCustomGlobalPreampChanged;
+  final ValueChanged<double>? onCustomGlobalBassChanged;
+  final ValueChanged<double>? onCustomGlobalTrebleChanged;
+  final ValueChanged<double>? onCustomGlobalBalanceChanged;
+  final ValueChanged<double>? onCustomGlobalVirtualizeChanged;
+  final ValueChanged<double>? onCustomGlobalReverbMixChanged;
+  final ValueChanged<double>? onCustomGlobalRotation3dChanged;
+  final ValueChanged<double>? onCustomGlobalPitchChanged;
+  final ValueChanged<double>? onCustomGlobalLoudnessChanged;
+  final ValueChanged<bool>? onCustomGlobalBoostChanged;
+  final ValueChanged<bool>? onCustomGlobalOptimizeChanged;
+
+  final ValueChanged<bool>? onSmartEngineEnabledChanged;
+  final ValueChanged<SmartEngineMode>? onSmartEngineModeChanged;
+  final ValueChanged<SmartProfile>? onSmartCustomProfileChanged;
+  final VoidCallback? onRefreshSmartContext;
+
   final ValueChanged<bool> onVisEnabledChanged;
   final ValueChanged<double> onVisOpacityChanged;
   final ValueChanged<bool> onLauncherIconChanged;
@@ -60,6 +186,11 @@ class SettingsTab extends StatelessWidget {
   final ValueChanged<LibraryViewStyle> onLibraryViewStyleChanged;
   final ValueChanged<bool> onIgnoreShortTracksChanged;
   final ValueChanged<String> onToggleFolderExcluded;
+  final ValueChanged<bool>? onDvcChanged;
+  final ValueChanged<bool>? onReplayGainChanged;
+  final ValueChanged<bool>? onFadeOnPlayPauseChanged;
+  final ValueChanged<int>? onBufferSizeChanged;
+  final ValueChanged<String>? onResamplerQualityChanged;
   final VoidCallback onPickVisPreset;
   final VoidCallback onOpenSleepTimer;
   final VoidCallback onRescanLibrary;
@@ -70,7 +201,28 @@ class SettingsTab extends StatelessWidget {
   const SettingsTab({
     super.key,
     required this.globalDsp,
-    required this.callRingBoost,
+    this.globalMediaFxMode = GlobalMediaFxMode.off,
+    this.callBooster = false,
+    this.ringtoneBooster = false,
+    this.customGlobalBands = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    this.customGlobalPreamp = 0.0,
+    this.customGlobalBass = 50.0,
+    this.customGlobalTreble = 50.0,
+    this.customGlobalBalance = 0.0,
+    this.customGlobalVirtualize = 0.0,
+    this.customGlobalReverbMix = 0.0,
+    this.customGlobalRotation3d = 0.0,
+    this.customGlobalPitch = 0.0,
+    this.customGlobalLoudness = 0.0,
+    this.customGlobalBoost = false,
+    this.customGlobalOptimize = false,
+    this.smartEngineEnabled = false,
+    this.smartEngineMode = SmartEngineMode.auto,
+    this.detectedSourceType = 'music',
+    this.detectedSourceLabel = 'Music',
+    this.detectedOutputType = 'device_speaker',
+    this.detectedOutputLabel = 'Device Speaker',
+    this.smartCustomProfiles = const {},
     required this.visEnabled,
     required this.visOpacity,
     required this.launcherIconVisible,
@@ -99,8 +251,32 @@ class SettingsTab extends StatelessWidget {
     required this.visPresetCount,
     required this.libraryCount,
     required this.sleepMinutesRemaining,
+    this.dvcEnabled = true,
+    this.replayGainEnabled = false,
+    this.fadeOnPlayPause = true,
+    this.bufferSizeMs = 40,
+    this.resamplerQuality = 'SoX High',
     required this.onGlobalDspChanged,
+    this.onGlobalMediaFxModeChanged,
     required this.onCallRingBoostChanged,
+    this.onCallBoosterChanged,
+    this.onRingtoneBoosterChanged,
+    this.onCustomGlobalBandChanged,
+    this.onCustomGlobalPreampChanged,
+    this.onCustomGlobalBassChanged,
+    this.onCustomGlobalTrebleChanged,
+    this.onCustomGlobalBalanceChanged,
+    this.onCustomGlobalVirtualizeChanged,
+    this.onCustomGlobalReverbMixChanged,
+    this.onCustomGlobalRotation3dChanged,
+    this.onCustomGlobalPitchChanged,
+    this.onCustomGlobalLoudnessChanged,
+    this.onCustomGlobalBoostChanged,
+    this.onCustomGlobalOptimizeChanged,
+    this.onSmartEngineEnabledChanged,
+    this.onSmartEngineModeChanged,
+    this.onSmartCustomProfileChanged,
+    this.onRefreshSmartContext,
     required this.onVisEnabledChanged,
     required this.onVisOpacityChanged,
     required this.onLauncherIconChanged,
@@ -122,6 +298,11 @@ class SettingsTab extends StatelessWidget {
     required this.onLibraryViewStyleChanged,
     required this.onIgnoreShortTracksChanged,
     required this.onToggleFolderExcluded,
+    this.onDvcChanged,
+    this.onReplayGainChanged,
+    this.onFadeOnPlayPauseChanged,
+    this.onBufferSizeChanged,
+    this.onResamplerQualityChanged,
     required this.onPickVisPreset,
     required this.onOpenSleepTimer,
     required this.onRescanLibrary,
@@ -130,32 +311,122 @@ class SettingsTab extends StatelessWidget {
     required this.onResetDefaults,
   });
 
-  void _openSubPage(BuildContext context, String title, List<Widget> children) {
+  @override
+  State<SettingsTab> createState() => _SettingsTabState();
+}
+
+class _SettingsTabState extends State<SettingsTab> {
+  void _openChildPage(BuildContext context, String title, Widget Function(BuildContext ctx) bodyBuilder) {
+    HapticFeedback.selectionClick();
     Navigator.of(context).push(
       PageRouteBuilder(
-        transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (_, __, ___) => Scaffold(
-          backgroundColor: SwTheme.canvas,
-          appBar: AppBar(
-            backgroundColor: SwTheme.canvas,
-            elevation: 0,
-            title: Text(title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
-            children: children,
-          ),
-        ),
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 240),
+        pageBuilder: (_, __, ___) => _SettingsSubPage(title: title, bodyBuilder: bodyBuilder),
         transitionsBuilder: (_, anim, __, child) {
-          final c = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+          final fade = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+          final zoom = Tween<double>(begin: 0.94, end: 1.0).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutQuart));
           return FadeTransition(
-            opacity: c,
-            child: SlideTransition(
-              position: Tween<Offset>(begin: const Offset(0.05, 0), end: Offset.zero).animate(c),
-              child: child,
-            ),
+            opacity: fade,
+            child: ScaleTransition(scale: zoom, child: child),
           );
         },
+      ),
+    );
+  }
+
+  /// Large fluffy cute icon with NO container box.
+  Widget _fluffyIcon(IconData icon, Color color, {double size = 29}) {
+    return Icon(
+      icon,
+      size: size,
+      color: color,
+      shadows: [Shadow(color: color.withValues(alpha: 0.32), blurRadius: 10)],
+    );
+  }
+
+  Widget _catTile(
+    BuildContext context, {
+    required IconData icon,
+    required Color tint,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: SubtleSpringTap(
+        scaleDown: 0.97,
+        onTap: onTap,
+        child: GlassSurface(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          radius: 22,
+          child: Row(
+            children: [
+              _fluffyIcon(icon, tint),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, letterSpacing: -0.2)),
+                    const SizedBox(height: 2),
+                    Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: SwTheme.textMuted)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, size: 22, color: SwTheme.textMuted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _switchRow(IconData icon, Color tint, String title, String subtitle, bool value, ValueChanged<bool> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          _fluffyIcon(icon, tint, size: 26),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                Text(subtitle, style: const TextStyle(fontSize: 11.5, color: SwTheme.textMuted)),
+              ],
+            ),
+          ),
+          Switch(value: value, activeThumbColor: tint, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionRow(IconData icon, Color tint, String title, String subtitle, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: [
+            _fluffyIcon(icon, tint, size: 26),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                  Text(subtitle, style: const TextStyle(fontSize: 11.5, color: SwTheme.textMuted)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, size: 20, color: SwTheme.textMuted),
+          ],
+        ),
       ),
     );
   }
@@ -163,692 +434,1070 @@ class SettingsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final fxModeLabel = switch (widget.globalMediaFxMode) {
+      GlobalMediaFxMode.off => 'Off',
+      GlobalMediaFxMode.followMain => 'Follow Main EQ',
+      GlobalMediaFxMode.custom => 'Custom Deck',
+    };
+
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 145),
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 175),
         children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 4, bottom: 12),
-            child: Text(
-              'Settings',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.4),
-            ),
+          Row(
+            children: [
+              const Text('Settings', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, letterSpacing: -0.5)),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: cs.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  '${widget.sampleRate ~/ 1000} kHz • ${widget.outputDevice}',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: cs.primary),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // 1. Device FX (Call Booster, Ringtone Booster, 3-Mode Global Media FX)
+          _catTile(
+            context,
+            icon: Icons.speaker_group_rounded,
+            tint: const Color(0xFF7CE8FF),
+            title: 'Device FX',
+            subtitle: 'Call & Ringtone Boost • All Media: $fxModeLabel',
+            onTap: () => _openDeviceFxPage(context),
           ),
 
-          // Full Poweramp-style categorized settings hierarchy
-          GlassSurface(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Column(
-              children: [
-                _catTile(
-                  context,
-                  icon: Icons.palette_outlined,
-                  color: const Color(0xFFBD93F9),
-                  title: 'Look and Feel',
-                  subtitle: 'Theme, colorful knob arcs, cover corners, player UI',
-                  onTap: () => _openSubPage(context, 'Look and Feel', [
+          // 2. Smart Source Engine (Dolby Atmos-like Source + Output Auto/Custom)
+          _catTile(
+            context,
+            icon: Icons.auto_awesome_rounded,
+            tint: const Color(0xFFFFB5E8),
+            title: 'Smart Source Engine',
+            subtitle: widget.smartEngineEnabled
+                ? '${widget.smartEngineMode == SmartEngineMode.auto ? "Auto" : "Custom"} • ${widget.detectedSourceLabel} → ${widget.detectedOutputLabel}'
+                : 'Adaptive source & output audio intelligence',
+            onTap: () => _openSmartSourcePage(context),
+          ),
+
+          // 3. Audio & Output (Poweramp Audio Engine)
+          _catTile(
+            context,
+            icon: Icons.graphic_eq_rounded,
+            tint: cs.primary,
+            title: 'Audio & Output',
+            subtitle: 'Oboe Float • ${widget.bufferSizeMs}ms • ${widget.resamplerQuality} • Crossfade ${widget.crossfadeMs}ms',
+            onTap: () => _openChildPage(
+              context,
+              'Audio & Output',
+              (ctx) => StatefulBuilder(
+                builder: (ctx, setLocal) => ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 40),
+                  children: [
                     GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                       child: Column(
                         children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Dynamic Material You'),
-                            subtitle: const Text('Extract adaptive colors from active album art', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: dynamicColors,
-                            activeColor: cs.primary,
-                            onChanged: onDynamicColorsChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Colorful Knob Arcs'),
-                            subtitle: const Text('Multi-stop spectrum sweep on rotary DSP knobs', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: colorfulKnobs,
-                            activeColor: cs.primary,
-                            onChanged: onColorfulKnobsChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Expand Player on Track Tap'),
-                            subtitle: const Text('Morph directly into full player when tapping a song', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: openPlayerOnTap,
-                            activeColor: cs.primary,
-                            onChanged: onOpenPlayerOnTapChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Keep Screen On'),
-                            subtitle: const Text('Prevent screen timeout while player is open', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: keepScreenOn,
-                            activeColor: cs.primary,
-                            onChanged: onKeepScreenOnChanged,
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Seekbar Style'),
-                            subtitle: Text(_seekLabel(seekbarStyle), style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => _pickSeekbarStyle(context),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Album Art Style'),
-                            subtitle: Text(_artLabel(albumArtStyle), style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => _pickAlbumArtStyle(context),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Album Art Corner Radius'),
-                            subtitle: Slider(
-                              min: 4,
-                              max: 36,
-                              value: albumCornerRadius,
-                              activeColor: cs.primary,
-                              onChanged: onAlbumCornerChanged,
-                            ),
-                            trailing: Text('${albumCornerRadius.round()} dp', style: TextStyle(color: cs.primary, fontSize: 12)),
-                          ),
+                          _actionRow(Icons.equalizer_rounded, cs.primary, 'Open Equalizer & Decks', '10-Band ISO, Reverb, Virtualizer, 3D', () {
+                            Navigator.pop(ctx);
+                            widget.onOpenEqTab();
+                          }),
+                          _actionRow(Icons.headphones_rounded, const Color(0xFFA0E7E5), 'AutoEQ Headphone Profiles', 'Match your headphone frequency target', () {
+                            Navigator.pop(ctx);
+                            widget.onOpenAutoEq();
+                          }),
                         ],
                       ),
                     ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.surround_sound_outlined,
-                  color: const Color(0xFF8BE9FD),
-                  title: 'Audio',
-                  subtitle: '$outputDevice · ${(sampleRate / 1000).toStringAsFixed(1)} kHz · Gapless',
-                  onTap: () => _openSubPage(context, 'Audio', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('System-Wide Global DSP'),
-                            subtitle: const Text('Apply EQ, Bass & Virtualizer to external media apps', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: globalDsp,
-                            activeColor: cs.primary,
-                            onChanged: onGlobalDspChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Gapless Playback'),
-                            subtitle: const Text('Zero-gap transition between consecutive queue tracks', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: gaplessPlayback,
-                            activeColor: cs.primary,
-                            onChanged: onGaplessChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Mono Downmix'),
-                            subtitle: const Text('Combine L+R channels in Rust DSP stage', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: monoEnabled,
-                            activeColor: cs.primary,
-                            onChanged: onMonoChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Call & Ring Boost'),
-                            subtitle: const Text('Boosts voice & ring clarity while respecting Silent/Vibrate', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: callRingBoost,
-                            activeColor: cs.primary,
-                            onChanged: onCallRingBoostChanged,
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Crossfade Duration'),
-                            subtitle: Slider(
-                              min: 0,
-                              max: 5000,
-                              divisions: 10,
-                              value: crossfadeMs.toDouble(),
-                              activeColor: cs.primary,
-                              onChanged: (v) => onCrossfadeChanged(v.round()),
-                            ),
-                            trailing: Text(crossfadeMs == 0 ? 'Off' : '${(crossfadeMs / 1000).toStringAsFixed(1)}s', style: TextStyle(color: cs.primary, fontSize: 12)),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Active Output Route'),
-                            subtitle: Text('$outputDevice · ${(sampleRate / 1000).toStringAsFixed(1)} kHz Oboe Float32', style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.headphones_rounded, color: SwTheme.textSecondary),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.auto_awesome_outlined,
-                  color: const Color(0xFF50FA7B),
-                  title: 'Visualization',
-                  subtitle: visEnabled ? '$activeVisName ($visPresetCount presets)' : 'Disabled',
-                  onTap: () => _openSubPage(context, 'Visualization', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Enable Spectrum & Milk Visualizer'),
-                            subtitle: const Text('48-bin DFT spectrum behind album art', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: visEnabled,
-                            activeColor: cs.primary,
-                            onChanged: onVisEnabledChanged,
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Visualizer Display Mode'),
-                            subtitle: Text(_visModeLabel(visMode), style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => _pickVisMode(context),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Visualizer Preset'),
-                            subtitle: Text('$activeVisName ($visPresetCount external .milk presets)', style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: onPickVisPreset,
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Visualizer Intensity / Opacity'),
-                            subtitle: Slider(
-                              min: 0.2,
-                              max: 1.0,
-                              value: visOpacity,
-                              activeColor: cs.primary,
-                              onChanged: onVisOpacityChanged,
-                            ),
-                            trailing: Text('${(visOpacity * 100).round()}%', style: TextStyle(color: cs.primary, fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.album_outlined,
-                  color: const Color(0xFFFFB86C),
-                  title: 'Album Art',
-                  subtitle: 'Embedded cover extraction, corners (${albumCornerRadius.round()} dp)',
-                  onTap: () => _openSubPage(context, 'Album Art', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Embedded Cover Extraction'),
-                            subtitle: const Text('Reads high-res cover art directly from audio tags', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            trailing: Icon(Icons.check_circle_rounded, color: cs.primary),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Seekbar Style'),
-                            subtitle: Text(_seekLabel(seekbarStyle), style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => _pickSeekbarStyle(context),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Album Art Style'),
-                            subtitle: Text(_artLabel(albumArtStyle), style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => _pickAlbumArtStyle(context),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Album Art Corner Radius'),
-                            subtitle: Slider(
-                              min: 4,
-                              max: 36,
-                              value: albumCornerRadius,
-                              activeColor: cs.primary,
-                              onChanged: onAlbumCornerChanged,
-                            ),
-                            trailing: Text('${albumCornerRadius.round()} dp', style: TextStyle(color: cs.primary, fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.library_music_outlined,
-                  color: const Color(0xFFFF79C6),
-                  title: 'Library',
-                  subtitle: '$libraryCount tracks indexed · MediaStore scanner',
-                  onTap: () => _openSubPage(context, 'Library', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Rescan Audio Library'),
-                            subtitle: Text('$libraryCount tracks currently indexed', style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: Icon(Icons.refresh_rounded, color: cs.primary),
-                            onTap: onRescanLibrary,
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Library View Style'),
-                            subtitle: Text(_libViewLabel(libraryViewStyle), style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => _pickLibraryViewStyle(context),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Music Folders Filter'),
-                            subtitle: Text('${allFolders.length - excludedFolders.length} of ${allFolders.length} folders active', style: TextStyle(fontSize: 12, color: cs.primary)),
-                            trailing: const Icon(Icons.folder_open_rounded),
-                            onTap: () => _pickFolders(context),
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Ignore Short Tracks (< 10s)'),
-                            subtitle: const Text('Hide ringtones, voice notes & short clips', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: ignoreShortTracks,
-                            activeColor: cs.primary,
-                            onChanged: onIgnoreShortTracksChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Restore Last Track & Position'),
-                            subtitle: const Text('Remember track progress across sessions', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: restorePosition,
-                            activeColor: cs.primary,
-                            onChanged: onRestorePositionChanged,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.equalizer_rounded,
-                  color: const Color(0xFFFF5555),
-                  title: 'Equalizer',
-                  subtitle: '10-band ISO EQ, AutoEQ (17,700+ presets), Limiter, Reverb',
-                  onTap: () => _openSubPage(context, 'Equalizer', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Open Master Equalizer'),
-                            subtitle: const Text('10-band parametric EQ, Tone, Soundstage & Reverb', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () {
-                              Navigator.pop(context);
-                              onOpenEqTab();
-                            },
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('AutoEQ Headphone Database'),
-                            subtitle: const Text('Search 17,700+ calibrated headphone profiles', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            trailing: const Icon(Icons.headphones_rounded),
-                            onTap: () {
-                              Navigator.pop(context);
-                              onOpenAutoEq();
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.bluetooth_audio_rounded,
-                  color: const Color(0xFF6272A4),
-                  title: 'Headset / Bluetooth',
-                  subtitle: 'Resume on connect, strict media button handling',
-                  onTap: () => _openSubPage(context, 'Headset / Bluetooth', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Resume on Wired Headset'),
-                            subtitle: const Text('Automatically resume playback when 3.5mm/USB DAC connects', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: resumeOnHeadset,
-                            activeColor: cs.primary,
-                            onChanged: onResumeHeadsetChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Resume on Bluetooth'),
-                            subtitle: const Text('Automatically resume when A2DP/LE Audio device connects', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: resumeOnBluetooth,
-                            activeColor: cs.primary,
-                            onChanged: onResumeBluetoothChanged,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Strict Resume / Pause / Stop'),
-                            subtitle: const Text('Filter duplicate rapid headset/headunit media key events', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: strictMediaKeys,
-                            activeColor: cs.primary,
-                            onChanged: onStrictMediaKeysChanged,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.tune_rounded,
-                  color: const Color(0xFFF1FA8C),
-                  title: 'Misc',
-                  subtitle: 'Sleep timer, launcher icon, reset defaults',
-                  onTap: () => _openSubPage(context, 'Misc', [
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Column(
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Sleep Timer'),
-                            subtitle: Text(
-                              sleepMinutesRemaining != null ? 'Stopping in $sleepMinutesRemaining min' : 'Off',
-                              style: TextStyle(fontSize: 12, color: cs.primary),
-                            ),
-                            trailing: const Icon(Icons.bedtime_rounded),
-                            onTap: onOpenSleepTimer,
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Show Launcher Icon'),
-                            subtitle: const Text('Keep SoundWebs accessible via Quick Settings tile when hidden', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            value: launcherIconVisible,
-                            activeColor: cs.primary,
-                            onChanged: onLauncherIconChanged,
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Reset All Settings & DSP', style: TextStyle(color: Color(0xFFFF6B6B))),
-                            subtitle: const Text('Restore flat EQ, default knobs and UI preferences', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                            trailing: const Icon(Icons.restore_rounded, color: Color(0xFFFF6B6B)),
-                            onTap: () {
-                              onResetDefaults();
-                              Navigator.pop(context);
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]),
-                ),
-                _catTile(
-                  context,
-                  icon: Icons.info_outline_rounded,
-                  color: cs.primary,
-                  title: 'About Melopii',
-                  subtitle: 'Engine v5.0 · Rust DSP + Symphonia + Oboe · Nholm',
-                  showDivider: false,
-                  onTap: () => _openSubPage(context, 'About Melopii', [
+                    const SizedBox(height: 12),
                     GlassSurface(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Melopii', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: cs.primary)),
+                          Text('PLAYBACK & DSP ENGINE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                          const SizedBox(height: 6),
+                          _switchRow(Icons.bolt_rounded, const Color(0xFFFFD166), 'Direct Volume Control (DVC)', 'High headroom with reduced distortion', widget.dvcEnabled, (v) {
+                            widget.onDvcChanged?.call(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.layers_rounded, const Color(0xFF95E1D3), 'Gapless Playback', 'Zero-gap transition between album tracks', widget.gaplessPlayback, (v) {
+                            widget.onGaplessChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.waves_rounded, const Color(0xFFB5B9FF), 'Fade on Play / Pause / Seek', 'Smooth micro-ramps prevent clicks', widget.fadeOnPlayPause, (v) {
+                            widget.onFadeOnPlayPauseChanged?.call(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.bar_chart_rounded, const Color(0xFFF38181), 'ReplayGain Normalization', 'Consistent volume across tracks', widget.replayGainEnabled, (v) {
+                            widget.onReplayGainChanged?.call(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.hearing_rounded, const Color(0xFFA8D8EA), 'Mono Downmix', 'Sum stereo channels to mono', widget.monoEnabled, (v) {
+                            widget.onMonoChanged(v);
+                            setLocal(() {});
+                          }),
+                          const SizedBox(height: 8),
+                          Text('Crossfade: ${widget.crossfadeMs} ms', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                          Slider(
+                            min: 0,
+                            max: 6000,
+                            divisions: 24,
+                            value: widget.crossfadeMs.toDouble(),
+                            activeColor: cs.primary,
+                            onChanged: (v) {
+                              widget.onCrossfadeChanged(v.round());
+                              setLocal(() {});
+                            },
+                          ),
                           const SizedBox(height: 4),
-                          const Text('Project Xpider · Crafted by Nholm', style: TextStyle(fontSize: 13.5, color: SwTheme.textSecondary)),
-                          const SizedBox(height: 16),
-                          _infoRow('Audio Engine', 'Rust DSP (libsoundwebs_engine.so)'),
-                          _infoRow('Decoder Pipeline', 'Symphonia (FLAC, MP3, AAC, OGG, WAV, ALAC)'),
-                          _infoRow('Audio Output', 'Oboe Low-Latency Float32 Stereo'),
-                          _infoRow('Equalizer', '10-Band ISO Peaking + AutoEQ Database'),
-                          _infoRow('Visualizer', '48-Bin DFT + External .milk Preset Engine'),
-                          _infoRow('Active Route', '$outputDevice (${(sampleRate / 1000).toStringAsFixed(1)} kHz)'),
+                          Text('Audio Buffer: ${widget.bufferSizeMs} ms', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                          Slider(
+                            min: 10,
+                            max: 120,
+                            divisions: 11,
+                            value: widget.bufferSizeMs.toDouble(),
+                            activeColor: cs.secondary,
+                            onChanged: (v) {
+                              widget.onBufferSizeChanged?.call(v.round());
+                              setLocal(() {});
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              const Text('Resampler', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                              const Spacer(),
+                              Wrap(
+                                spacing: 6,
+                                children: ['Linear', 'SoX High', 'SoX Ultra'].map((q) {
+                                  final sel = widget.resamplerQuality == q;
+                                  return GestureDetector(
+                                    onTap: () {
+                                      widget.onResamplerQualityChanged?.call(q);
+                                      setLocal(() {});
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: sel ? cs.primary.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                      child: Text(q, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary)),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
-                  ]),
+                  ],
                 ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _catTile(
-    BuildContext context, {
-    required IconData icon,
-    required Color color,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-    bool showDivider = true,
-  }) {
-    return SubtleSpringTap(
-      scaleDown: 0.985,
-      onTap: onTap,
-      child: Column(
-        children: [
-          ListTile(
-            leading: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [color.withValues(alpha: 0.28), color.withValues(alpha: 0.08)],
-                ),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: color.withValues(alpha: 0.30), width: 0.7),
               ),
-              child: Icon(icon, size: 20, color: color),
             ),
-            title: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-            subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-            trailing: const Icon(Icons.chevron_right_rounded, color: SwTheme.textMuted),
           ),
-          if (showDivider)
-            Divider(height: 1, indent: 70, endIndent: 16, color: Colors.white.withValues(alpha: 0.05)),
+
+          // 4. Look & Feel
+          _catTile(
+            context,
+            icon: Icons.palette_rounded,
+            tint: const Color(0xFFFFA6C9),
+            title: 'Look & Feel',
+            subtitle: 'Adaptive colors • Seekbar • Album art • Theme',
+            onTap: () => _openChildPage(
+              context,
+              'Look & Feel',
+              (ctx) => StatefulBuilder(
+                builder: (ctx, setLocal) => ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 40),
+                  children: [
+                    GlassSurface(
+                      child: Column(
+                        children: [
+                          _switchRow(Icons.color_lens_rounded, const Color(0xFFFFA6C9), 'Dynamic Album Art Colors', 'Adapt theme to current cover', widget.dynamicColors, (v) {
+                            widget.onDynamicColorsChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.dialpad_rounded, const Color(0xFFB5B9FF), 'Colorful Rotary Knobs', 'Vibrant gradient knob arcs', widget.colorfulKnobs, (v) {
+                            widget.onColorfulKnobsChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.light_mode_rounded, const Color(0xFFFFD166), 'Keep Screen On', 'Prevent sleep while in player', widget.keepScreenOn, (v) {
+                            widget.onKeepScreenOnChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.apps_rounded, const Color(0xFF88D8B0), 'Show Launcher Icon', 'Keep Melopii visible in app drawer', widget.launcherIconVisible, (v) {
+                            widget.onLauncherIconChanged(v);
+                            setLocal(() {});
+                          }),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    GlassSurface(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('SEEKBAR STYLE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: SeekbarStyle.values.map((s) {
+                              final sel = widget.seekbarStyle == s;
+                              return GestureDetector(
+                                onTap: () {
+                                  widget.onSeekbarStyleChanged(s);
+                                  setLocal(() {});
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: sel ? cs.primary.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    switch (s) {
+                                      SeekbarStyle.ecg => 'Soundwave',
+                                      SeekbarStyle.prism => 'Center Beam',
+                                      SeekbarStyle.snake => 'Snake',
+                                      SeekbarStyle.wave => 'Bars',
+                                      SeekbarStyle.pill => 'Pill',
+                                      SeekbarStyle.normal => 'Minimal',
+                                    },
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 14),
+                          Text('ALBUM ART STYLE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: AlbumArtStyle.values.map((s) {
+                              final sel = widget.albumArtStyle == s;
+                              return GestureDetector(
+                                onTap: () {
+                                  widget.onAlbumArtStyleChanged(s);
+                                  setLocal(() {});
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: sel ? cs.primary.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    switch (s) {
+                                      AlbumArtStyle.rounded => 'Rounded',
+                                      AlbumArtStyle.vinyl => 'Vinyl Disc',
+                                      AlbumArtStyle.animeFrame => 'Anime Frame',
+                                      AlbumArtStyle.circle => 'Circle',
+                                      AlbumArtStyle.sharp => 'Sharp',
+                                    },
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // 5. Visualizers
+          _catTile(
+            context,
+            icon: Icons.auto_fix_high_rounded,
+            tint: const Color(0xFFB39DDB),
+            title: 'Visualizers',
+            subtitle: '${widget.visEnabled ? widget.activeVisName : "Off"} • ${widget.visPresetCount} presets',
+            onTap: () => _openChildPage(
+              context,
+              'Visualizers',
+              (ctx) => StatefulBuilder(
+                builder: (ctx, setLocal) => ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 40),
+                  children: [
+                    GlassSurface(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _switchRow(Icons.blur_on_rounded, const Color(0xFFB39DDB), 'Enable Reactive Visualizer', 'Live FFT & beat-driven Milk shaders', widget.visEnabled, (v) {
+                            widget.onVisEnabledChanged(v);
+                            setLocal(() {});
+                          }),
+                          _actionRow(Icons.style_rounded, cs.primary, 'Active Preset', widget.activeVisName, () {
+                            Navigator.pop(ctx);
+                            widget.onPickVisPreset();
+                          }),
+                          const SizedBox(height: 8),
+                          Text('Opacity: ${(widget.visOpacity * 100).round()}%', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                          Slider(
+                            min: 0.15,
+                            max: 1.0,
+                            value: widget.visOpacity,
+                            activeColor: cs.primary,
+                            onChanged: (v) {
+                              widget.onVisOpacityChanged(v);
+                              setLocal(() {});
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            children: VisMode.values.map((m) {
+                              final sel = widget.visMode == m;
+                              return GestureDetector(
+                                onTap: () {
+                                  widget.onVisModeChanged(m);
+                                  setLocal(() {});
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: sel ? cs.primary.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    switch (m) {
+                                      VisMode.withAlbumArt => 'With Album Art',
+                                      VisMode.overshadow => 'Overshadow',
+                                      VisMode.fullScreen => 'Full Screen',
+                                    },
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // 6. Library & Folders
+          _catTile(
+            context,
+            icon: Icons.library_music_rounded,
+            tint: const Color(0xFF80CBC4),
+            title: 'Library & Scanner',
+            subtitle: '${widget.libraryCount} tracks • ${widget.allFolders.length} folders',
+            onTap: () => _openChildPage(
+              context,
+              'Library & Scanner',
+              (ctx) => StatefulBuilder(
+                builder: (ctx, setLocal) => ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 40),
+                  children: [
+                    GlassSurface(
+                      child: Column(
+                        children: [
+                          _actionRow(Icons.refresh_rounded, const Color(0xFF80CBC4), 'Rescan Audio Library', 'Scan MediaStore for new tracks', () {
+                            widget.onRescanLibrary();
+                            Navigator.pop(ctx);
+                          }),
+                          _switchRow(Icons.timer_off_rounded, const Color(0xFFFFB74D), 'Ignore Short Tracks (<30s)', 'Hide notification tones and clips', widget.ignoreShortTracks, (v) {
+                            widget.onIgnoreShortTracksChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.open_in_full_rounded, cs.primary, 'Tap Track Opens Player', 'Expand player when tapping a song', widget.openPlayerOnTap, (v) {
+                            widget.onOpenPlayerOnTapChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.history_rounded, const Color(0xFFB5B9FF), 'Restore Last Position', 'Resume track timestamp on launch', widget.restorePosition, (v) {
+                            widget.onRestorePositionChanged(v);
+                            setLocal(() {});
+                          }),
+                          _actionRow(Icons.cleaning_services_rounded, const Color(0xFFF48FB1), 'Clear Album Art Cache', 'Free cached cover thumbnails', () {
+                            AlbumArtCache.instance.clear();
+                            ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('Album art cache cleared')));
+                          }),
+                        ],
+                      ),
+                    ),
+                    if (widget.allFolders.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      GlassSurface(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('INCLUDED FOLDERS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                            const SizedBox(height: 6),
+                            for (final f in widget.allFolders)
+                              CheckboxListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                activeColor: cs.primary,
+                                title: Text(f.split('/').last, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                subtitle: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: SwTheme.textMuted)),
+                                value: !widget.excludedFolders.contains(f),
+                                onChanged: (_) {
+                                  widget.onToggleFolderExcluded(f);
+                                  setLocal(() {});
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // 7. Headset / Bluetooth
+          _catTile(
+            context,
+            icon: Icons.bluetooth_audio_rounded,
+            tint: const Color(0xFF90CAF9),
+            title: 'Headset / Bluetooth',
+            subtitle: 'Auto-resume & hardware media keys',
+            onTap: () => _openChildPage(
+              context,
+              'Headset / Bluetooth',
+              (ctx) => StatefulBuilder(
+                builder: (ctx, setLocal) => ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 40),
+                  children: [
+                    GlassSurface(
+                      child: Column(
+                        children: [
+                          _switchRow(Icons.headset_rounded, const Color(0xFF90CAF9), 'Resume on Wired Headset', 'Start playback when earphones plug in', widget.resumeOnHeadset, (v) {
+                            widget.onResumeHeadsetChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.bluetooth_connected_rounded, const Color(0xFF80CBC4), 'Resume on Bluetooth', 'Auto-resume when A2DP/BLE connects', widget.resumeOnBluetooth, (v) {
+                            widget.onResumeBluetoothChanged(v);
+                            setLocal(() {});
+                          }),
+                          _switchRow(Icons.gamepad_rounded, const Color(0xFFFFD166), 'Strict Media Button Priority', 'Keep headset double/triple tap focus', widget.strictMediaKeys, (v) {
+                            widget.onStrictMediaKeysChanged(v);
+                            setLocal(() {});
+                          }),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // 8. Timer, Reset & About
+          _catTile(
+            context,
+            icon: Icons.bedtime_rounded,
+            tint: const Color(0xFFFFD54F),
+            title: 'Sleep Timer & About',
+            subtitle: widget.sleepMinutesRemaining != null ? '${widget.sleepMinutesRemaining} min remaining' : 'Melopii v5.1 • Reset defaults',
+            onTap: () => _openChildPage(
+              context,
+              'Sleep Timer & About',
+              (ctx) => ListView(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 40),
+                children: [
+                  GlassSurface(
+                    child: Column(
+                      children: [
+                        _actionRow(
+                          Icons.bedtime_rounded,
+                          const Color(0xFFFFD54F),
+                          'Sleep Timer',
+                          widget.sleepMinutesRemaining != null ? '${widget.sleepMinutesRemaining} min remaining' : 'Fade out & pause automatically',
+                          () {
+                            Navigator.pop(ctx);
+                            widget.onOpenSleepTimer();
+                          },
+                        ),
+                        _actionRow(Icons.restore_rounded, const Color(0xFFFF8A80), 'Reset All Settings', 'Restore factory EQ, FX & UI defaults', () {
+                          widget.onResetDefaults();
+                          Navigator.pop(ctx);
+                        }),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const GlassSurface(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Melopii Audio Engine', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                        SizedBox(height: 4),
+                        Text('Version 5.1 • Noirholm', style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                        SizedBox(height: 6),
+                        Text(
+                          'Powered by Rust Symphonia multi-codec decoder, 64-bit Biquad DSP, Oboe low-latency audio output, and Smart Source Engine.',
+                          style: TextStyle(fontSize: 12, color: SwTheme.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  String _seekLabel(SeekbarStyle s) => switch (s) {
-        SeekbarStyle.ecg => 'Soundwave (Default)',
-        SeekbarStyle.prism => 'Prism Center-Transform',
-        SeekbarStyle.snake => 'Google Snake Squiggle',
-        SeekbarStyle.wave => 'WaveSeekbar',
-        SeekbarStyle.pill => 'Glow Pill',
-        SeekbarStyle.normal => 'Classic Line',
-      };
+  void _openDeviceFxPage(BuildContext context) {
+    _openChildPage(
+      context,
+      'Device FX',
+      (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final cs = Theme.of(ctx).colorScheme;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 48),
+            children: [
+              GlassSurface(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('COMMUNICATION & RINGTONE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                    const SizedBox(height: 6),
+                    _switchRow(
+                      Icons.phone_in_talk_rounded,
+                      const Color(0xFF7CE8FF),
+                      'Call Booster',
+                      'Boost in-call earpiece/speaker clarity & volume',
+                      widget.callBooster,
+                      (v) {
+                        widget.onCallBoosterChanged?.call(v);
+                        widget.onCallRingBoostChanged(v || widget.ringtoneBooster);
+                        setLocal(() {});
+                      },
+                    ),
+                    _switchRow(
+                      Icons.notifications_active_rounded,
+                      const Color(0xFFFFD166),
+                      'Boost Ringtone',
+                      'Maximize ringtone stream when not in silent/vibrate',
+                      widget.ringtoneBooster,
+                      (v) {
+                        widget.onRingtoneBoosterChanged?.call(v);
+                        widget.onCallRingBoostChanged(v || widget.callBooster);
+                        setLocal(() {});
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              GlassSurface(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('APPLY FX TO ALL MEDIA', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Applies DSP to YouTube, Spotify, Games, Reels & all device apps',
+                      style: TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Row(
+                        children: [
+                          for (final (mode, label) in [
+                            (GlobalMediaFxMode.off, 'Off'),
+                            (GlobalMediaFxMode.followMain, 'Follow Main EQ'),
+                            (GlobalMediaFxMode.custom, 'Custom'),
+                          ])
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  widget.onGlobalMediaFxModeChanged?.call(mode);
+                                  widget.onGlobalDspChanged(mode != GlobalMediaFxMode.off);
+                                  setLocal(() {});
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 220),
+                                  padding: const EdgeInsets.symmetric(vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: widget.globalMediaFxMode == mode ? cs.primary.withValues(alpha: 0.24) : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: widget.globalMediaFxMode == mode ? cs.primary : SwTheme.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
 
-  String _libViewLabel(LibraryViewStyle s) => switch (s) {
-        LibraryViewStyle.listArt => 'List with Album Art',
-        LibraryViewStyle.listBasic => 'Basic List (No Art)',
-        LibraryViewStyle.grid => '2-Column Cover Grid',
-      };
-
-  void _pickLibraryViewStyle(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: LibraryViewStyle.values.map((s) {
-            return ListTile(
-              leading: Icon(Icons.view_agenda_rounded, color: s == libraryViewStyle ? cs.primary : SwTheme.textSecondary),
-              title: Text(_libViewLabel(s)),
-              trailing: s == libraryViewStyle ? Icon(Icons.check_rounded, color: cs.primary) : null,
-              onTap: () {
-                onLibraryViewStyleChanged(s);
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-            );
-          }).toList(),
-        ),
+              // Puffy Vertical & Horizontal Sliders Deck (revealed when Custom is selected)
+              AnimatedSize(
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOutQuart,
+                child: widget.globalMediaFxMode == GlobalMediaFxMode.custom
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: GlassSurface(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('CUSTOM GLOBAL SLIDERS DECK', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                              const SizedBox(height: 10),
+                              // Vertical Puffy 10-Band EQ Sliders
+                              SizedBox(
+                                height: 155,
+                                child: Row(
+                                  children: List.generate(10, (i) {
+                                    final val = widget.customGlobalBands[i];
+                                    return Expanded(
+                                      child: Column(
+                                        children: [
+                                          Text(val.toStringAsFixed(0), style: const TextStyle(fontSize: 10, color: SwTheme.textSecondary)),
+                                          Expanded(
+                                            child: RotatedBox(
+                                              quarterTurns: 3,
+                                              child: SliderTheme(
+                                                data: SliderTheme.of(ctx).copyWith(
+                                                  trackHeight: 7,
+                                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                                                ),
+                                                child: Slider(
+                                                  min: -15,
+                                                  max: 15,
+                                                  value: val,
+                                                  activeColor: cs.primary,
+                                                  inactiveColor: Colors.white.withValues(alpha: 0.08),
+                                                  onChanged: (v) {
+                                                    widget.onCustomGlobalBandChanged?.call(i, v);
+                                                    setLocal(() {});
+                                                  },
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          Text(kEqBandLabels[i], style: const TextStyle(fontSize: 9.5, color: SwTheme.textMuted)),
+                                        ],
+                                      ),
+                                    );
+                                  }),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              _puffyHSlider(ctx, 'Preamp', '${widget.customGlobalPreamp.toStringAsFixed(1)} dB', widget.customGlobalPreamp, -15, 15, cs.primary, (v) {
+                                widget.onCustomGlobalPreampChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Bass', '${widget.customGlobalBass.round()}%', widget.customGlobalBass, 0, 100, const Color(0xFF7CE8FF), (v) {
+                                widget.onCustomGlobalBassChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Treble', '${widget.customGlobalTreble.round()}%', widget.customGlobalTreble, 0, 100, const Color(0xFFFFB5E8), (v) {
+                                widget.onCustomGlobalTrebleChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Balance', widget.customGlobalBalance.round().toString(), widget.customGlobalBalance, -100, 100, const Color(0xFFB5B9FF), (v) {
+                                widget.onCustomGlobalBalanceChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Virtualize', '${widget.customGlobalVirtualize.round()}%', widget.customGlobalVirtualize, 0, 100, const Color(0xFFA0E7E5), (v) {
+                                widget.onCustomGlobalVirtualizeChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Reverb Mix', '${widget.customGlobalReverbMix.round()}%', widget.customGlobalReverbMix, 0, 100, const Color(0xFFB39DDB), (v) {
+                                widget.onCustomGlobalReverbMixChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, '3D Rotate', '${widget.customGlobalRotation3d.round()}%', widget.customGlobalRotation3d, 0, 100, const Color(0xFFFFD166), (v) {
+                                widget.onCustomGlobalRotation3dChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Pitch', '${widget.customGlobalPitch.toStringAsFixed(1)} st', widget.customGlobalPitch, -12, 12, const Color(0xFF88D8B0), (v) {
+                                widget.onCustomGlobalPitchChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _puffyHSlider(ctx, 'Loudness', '${widget.customGlobalLoudness.round()}%', widget.customGlobalLoudness, 0, 100, const Color(0xFFF38181), (v) {
+                                widget.onCustomGlobalLoudnessChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              const SizedBox(height: 6),
+                              _switchRow(Icons.flash_on_rounded, const Color(0xFFFFD166), 'Sound Boost', 'Extra clean loudness without clipping', widget.customGlobalBoost, (v) {
+                                widget.onCustomGlobalBoostChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                              _switchRow(Icons.auto_fix_normal_rounded, const Color(0xFF80CBC4), 'Sound Optimize', 'Clarity & anti-mud polish', widget.customGlobalOptimize, (v) {
+                                widget.onCustomGlobalOptimizeChanged?.call(v);
+                                setLocal(() {});
+                              }),
+                            ],
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
-  void _pickFolders(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => SizedBox(
-          height: MediaQuery.of(ctx).size.height * 0.65,
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Music Folders Filter', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: allFolders.length,
-                    itemBuilder: (_, i) {
-                      final f = allFolders[i];
-                      final enabled = !excludedFolders.contains(f);
-                      return CheckboxListTile(
-                        value: enabled,
-                        activeColor: cs.primary,
-                        title: Text(f.split('/').last, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: SwTheme.textSecondary)),
-                        onChanged: (_) {
-                          onToggleFolderExcluded(f);
-                          setSheet(() {});
-                        },
-                      );
-                    },
+  Widget _puffyHSlider(
+    BuildContext ctx,
+    String label,
+    String valueText,
+    double value,
+    double min,
+    double max,
+    Color color,
+    ValueChanged<double> onChanged,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        children: [
+          SizedBox(width: 78, child: Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(ctx).copyWith(
+                trackHeight: 7,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+              ),
+              child: Slider(
+                min: min,
+                max: max,
+                value: value.clamp(min, max),
+                activeColor: color,
+                inactiveColor: Colors.white.withValues(alpha: 0.08),
+                onChanged: onChanged,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 56,
+            child: Text(valueText, textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: color)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openSmartSourcePage(BuildContext context) {
+    String selectedProfileKey = 'src_${widget.detectedSourceType}';
+    _openChildPage(
+      context,
+      'Smart Source Engine',
+      (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final cs = Theme.of(ctx).colorScheme;
+          final activeProfile = widget.smartCustomProfiles[selectedProfileKey] ??
+              kDefaultSmartProfiles[selectedProfileKey] ??
+              kDefaultSmartProfiles['src_music']!;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 48),
+            children: [
+              // Live Detection Banner
+              GlassSurface(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        _fluffyIcon(Icons.spatial_audio_off_rounded, const Color(0xFFFFB5E8), size: 30),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Live Audio Context', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
+                              Text(
+                                'Source: ${widget.detectedSourceLabel}  •  Output: ${widget.detectedOutputLabel}',
+                                style: TextStyle(fontSize: 12, color: cs.primary, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.refresh_rounded, color: cs.primary),
+                          onPressed: () {
+                            widget.onRefreshSmartContext?.call();
+                            setLocal(() {});
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _switchRow(
+                      Icons.auto_awesome_rounded,
+                      const Color(0xFFFFB5E8),
+                      'Enable Smart Source Engine',
+                      'Automatically adapt EQ & spatial FX per source & output',
+                      widget.smartEngineEnabled,
+                      (v) {
+                        widget.onSmartEngineEnabledChanged?.call(v);
+                        setLocal(() {});
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Row(
+                        children: [
+                          for (final (mode, label) in [
+                            (SmartEngineMode.auto, 'Auto (Intelligent)'),
+                            (SmartEngineMode.custom, 'Custom Per-Source'),
+                          ])
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  widget.onSmartEngineModeChanged?.call(mode);
+                                  setLocal(() {});
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 220),
+                                  padding: const EdgeInsets.symmetric(vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: widget.smartEngineMode == mode ? cs.primary.withValues(alpha: 0.24) : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: widget.smartEngineMode == mode ? cs.primary : SwTheme.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              if (widget.smartEngineMode == SmartEngineMode.auto)
+                GlassSurface(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('AUTO ENGINE ACTIVE CURVES', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Melopii automatically blends the detected source profile (${widget.detectedSourceLabel}) with your output device compensation (${widget.detectedOutputLabel}) in real time.',
+                        style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _badgeChip(Icons.music_note_rounded, 'Music', widget.detectedSourceType == 'music', cs),
+                          _badgeChip(Icons.movie_rounded, 'Movie', widget.detectedSourceType == 'movie', cs),
+                          _badgeChip(Icons.sports_esports_rounded, 'Game', widget.detectedSourceType == 'game', cs),
+                          _badgeChip(Icons.podcasts_rounded, 'Podcast', widget.detectedSourceType == 'podcast', cs),
+                          _badgeChip(Icons.call_rounded, 'Calls', widget.detectedSourceType == 'calls', cs),
+                        ],
+                      ),
+                      const Divider(height: 22),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _badgeChip(Icons.earbuds_rounded, 'Airbuds / AirPods', widget.detectedOutputType == 'airbuds', cs),
+                          _badgeChip(Icons.headset_rounded, 'Earphones', widget.detectedOutputType == 'earphones', cs),
+                          _badgeChip(Icons.headphones_rounded, 'Headphones', widget.detectedOutputType == 'headphones', cs),
+                          _badgeChip(Icons.speaker_rounded, 'Speaker', widget.detectedOutputType == 'speaker', cs),
+                          _badgeChip(Icons.phone_android_rounded, 'Device Speaker', widget.detectedOutputType == 'device_speaker', cs),
+                          _badgeChip(Icons.hearing_rounded, 'Earpiece', widget.detectedOutputType == 'earpiece', cs),
+                        ],
+                      ),
+                    ],
+                  ),
+                )
+              else
+                GlassSurface(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('SELECT SOURCE OR OUTPUT TO CUSTOMIZE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: kDefaultSmartProfiles.values.map((p) {
+                          final sel = selectedProfileKey == p.key;
+                          return GestureDetector(
+                            onTap: () => setLocal(() => selectedProfileKey = p.key),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: sel ? cs.primary.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.06),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Text(
+                                p.label,
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 14),
+                      Text('Editing: ${activeProfile.label}', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: cs.primary)),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 145,
+                        child: Row(
+                          children: List.generate(10, (i) {
+                            final v = activeProfile.bands[i];
+                            return Expanded(
+                              child: Column(
+                                children: [
+                                  Text(v.toStringAsFixed(0), style: const TextStyle(fontSize: 9.5, color: SwTheme.textSecondary)),
+                                  Expanded(
+                                    child: RotatedBox(
+                                      quarterTurns: 3,
+                                      child: SliderTheme(
+                                        data: SliderTheme.of(ctx).copyWith(
+                                          trackHeight: 6,
+                                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                                        ),
+                                        child: Slider(
+                                          min: -15,
+                                          max: 15,
+                                          value: v,
+                                          activeColor: cs.primary,
+                                          inactiveColor: Colors.white.withValues(alpha: 0.08),
+                                          onChanged: (nv) {
+                                            final nextBands = List<double>.from(activeProfile.bands)..[i] = nv;
+                                            widget.onSmartCustomProfileChanged?.call(activeProfile.copyWith(bands: nextBands));
+                                            setLocal(() {});
+                                          },
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Text(kEqBandLabels[i], style: const TextStyle(fontSize: 9, color: SwTheme.textMuted)),
+                                ],
+                              ),
+                            );
+                          }),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      _puffyHSlider(ctx, 'Bass', '${activeProfile.bass.round()}%', activeProfile.bass, 0, 100, const Color(0xFF7CE8FF), (v) {
+                        widget.onSmartCustomProfileChanged?.call(activeProfile.copyWith(bass: v));
+                        setLocal(() {});
+                      }),
+                      _puffyHSlider(ctx, 'Treble', '${activeProfile.treble.round()}%', activeProfile.treble, 0, 100, const Color(0xFFFFB5E8), (v) {
+                        widget.onSmartCustomProfileChanged?.call(activeProfile.copyWith(treble: v));
+                        setLocal(() {});
+                      }),
+                      _puffyHSlider(ctx, 'Virtualize', '${activeProfile.virtualize.round()}%', activeProfile.virtualize, 0, 100, const Color(0xFFA0E7E5), (v) {
+                        widget.onSmartCustomProfileChanged?.call(activeProfile.copyWith(virtualize: v));
+                        setLocal(() {});
+                      }),
+                    ],
                   ),
                 ),
-              ],
-            ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _badgeChip(IconData icon, String label, bool active, ColorScheme cs) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: active ? cs.primary.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(14),
+        border: active ? Border.all(color: cs.primary.withValues(alpha: 0.6)) : null,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: active ? cs.primary : SwTheme.textMuted),
+          const SizedBox(width: 5),
+          Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: active ? cs.primary : SwTheme.textSecondary)),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsSubPage extends StatelessWidget {
+  final String title;
+  final Widget Function(BuildContext ctx) bodyBuilder;
+
+  const _SettingsSubPage({required this.title, required this.bodyBuilder});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: SwTheme.canvas,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_ios_new_rounded, color: cs.primary, size: 20),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.3)),
+      ),
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0, -0.5),
+            radius: 1.2,
+            colors: [cs.primary.withValues(alpha: 0.10), SwTheme.canvas],
           ),
         ),
-      ),
-    );
-  }
-
-  String _artLabel(AlbumArtStyle s) => switch (s) {
-        AlbumArtStyle.animeFrame => 'Anime Luminous Frame',
-        AlbumArtStyle.rounded => 'Rounded Card',
-        AlbumArtStyle.vinyl => 'Vinyl Disc',
-        AlbumArtStyle.circle => 'Circular Cover',
-        AlbumArtStyle.sharp => 'Sharp Minimal',
-      };
-
-  String _visModeLabel(VisMode m) => switch (m) {
-        VisMode.overshadow => 'Overshadow (65% over darkened cover)',
-        VisMode.withAlbumArt => 'With Album Art (Rotating Disk)',
-        VisMode.fullScreen => 'Full Screen (Auto-hide UI)',
-      };
-
-  void _pickVisMode(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: VisMode.values.map((m) {
-            return ListTile(
-              leading: Icon(Icons.auto_awesome_mosaic_rounded, color: m == visMode ? cs.primary : SwTheme.textSecondary),
-              title: Text(_visModeLabel(m)),
-              trailing: m == visMode ? Icon(Icons.check_rounded, color: cs.primary) : null,
-              onTap: () {
-                onVisModeChanged(m);
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-            );
-          }).toList(),
-        ),
-      ),
-    );
-  }
-
-  void _pickSeekbarStyle(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: SeekbarStyle.values.map((s) {
-            return ListTile(
-              leading: Icon(Icons.linear_scale_rounded, color: s == seekbarStyle ? cs.primary : SwTheme.textSecondary),
-              title: Text(_seekLabel(s)),
-              trailing: s == seekbarStyle ? Icon(Icons.check_rounded, color: cs.primary) : null,
-              onTap: () {
-                onSeekbarStyleChanged(s);
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-            );
-          }).toList(),
-        ),
-      ),
-    );
-  }
-
-  void _pickAlbumArtStyle(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: AlbumArtStyle.values.map((s) {
-            return ListTile(
-              leading: Icon(Icons.album_rounded, color: s == albumArtStyle ? cs.primary : SwTheme.textSecondary),
-              title: Text(_artLabel(s)),
-              trailing: s == albumArtStyle ? Icon(Icons.check_rounded, color: cs.primary) : null,
-              onTap: () {
-                onAlbumArtStyleChanged(s);
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-            );
-          }).toList(),
-        ),
-      ),
-    );
-  }
-
-  Widget _infoRow(String k, String v) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 128, child: Text(k, style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary))),
-          Expanded(child: Text(v, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500))),
-        ],
+        child: bodyBuilder(context),
       ),
     );
   }

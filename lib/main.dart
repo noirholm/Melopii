@@ -164,7 +164,36 @@ class _MelopiiShellState extends State<MelopiiShell>
 
   double _volumePercent = 75.0;
   bool _globalDsp = false;
+  GlobalMediaFxMode _globalMediaFxMode = GlobalMediaFxMode.off;
   bool _callRingBoost = false;
+  bool _callBooster = false;
+  bool _ringtoneBooster = false;
+  final List<double> _customGlobalBands = List.filled(10, 0.0);
+  double _customGlobalPreamp = 0.0;
+  double _customGlobalBass = 50.0;
+  double _customGlobalTreble = 50.0;
+  double _customGlobalBalance = 0.0;
+  double _customGlobalVirtualize = 0.0;
+  double _customGlobalReverbMix = 0.0;
+  double _customGlobalRotation3d = 0.0;
+  double _customGlobalPitch = 0.0;
+  double _customGlobalLoudness = 0.0;
+  bool _customGlobalBoost = false;
+  bool _customGlobalOptimize = false;
+
+  bool _smartEngineEnabled = false;
+  SmartEngineMode _smartEngineMode = SmartEngineMode.auto;
+  String _detectedSourceType = 'music';
+  String _detectedSourceLabel = 'Music';
+  String _detectedOutputType = 'device_speaker';
+  String _detectedOutputLabel = 'Device Speaker';
+  final Map<String, SmartProfile> _smartCustomProfiles = {};
+
+  bool _dvcEnabled = true;
+  bool _replayGainEnabled = false;
+  bool _fadeOnPlayPause = true;
+  int _bufferSizeMs = 40;
+  String _resamplerQuality = 'SoX High';
   bool _launcherIconVisible = true;
 
   bool _visEnabled = true;
@@ -261,8 +290,21 @@ class _MelopiiShellState extends State<MelopiiShell>
               _updateNotification(_queue[_queueIndex], true);
             }
         }
+      } else if (call.method == 'onSmartAudioContext') {
+        final map = call.arguments as Map<dynamic, dynamic>?;
+        if (map != null && mounted) {
+          setState(() {
+            _detectedSourceType = map['sourceType'] as String? ?? _detectedSourceType;
+            _detectedSourceLabel = map['sourceLabel'] as String? ?? _detectedSourceLabel;
+            _detectedOutputType = map['outputType'] as String? ?? _detectedOutputType;
+            _detectedOutputLabel = map['outputLabel'] as String? ?? _detectedOutputLabel;
+            _outputDevice = _detectedOutputLabel;
+          });
+          if (_smartEngineEnabled) _applySmartEngineProfile();
+        }
       }
     });
+    _refreshSmartAudioContext();
 
     _pollTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!mounted) return;
@@ -348,7 +390,25 @@ class _MelopiiShellState extends State<MelopiiShell>
         _restorePosition = m['restorePosition'] as bool? ?? _restorePosition;
         _crossfadeMs = (m['crossfadeMs'] as num?)?.toInt() ?? _crossfadeMs;
         _globalDsp = m['globalDsp'] as bool? ?? _globalDsp;
+        final gmIdx = (m['globalMediaFxMode'] as num?)?.toInt();
+        if (gmIdx != null && gmIdx >= 0 && gmIdx < GlobalMediaFxMode.values.length) {
+          _globalMediaFxMode = GlobalMediaFxMode.values[gmIdx];
+        } else if (_globalDsp) {
+          _globalMediaFxMode = GlobalMediaFxMode.followMain;
+        }
         _callRingBoost = m['callRingBoost'] as bool? ?? _callRingBoost;
+        _callBooster = m['callBooster'] as bool? ?? _callRingBoost;
+        _ringtoneBooster = m['ringtoneBooster'] as bool? ?? _callRingBoost;
+        _smartEngineEnabled = m['smartEngineEnabled'] as bool? ?? _smartEngineEnabled;
+        final smIdx = (m['smartEngineMode'] as num?)?.toInt();
+        if (smIdx != null && smIdx >= 0 && smIdx < SmartEngineMode.values.length) {
+          _smartEngineMode = SmartEngineMode.values[smIdx];
+        }
+        _dvcEnabled = m['dvcEnabled'] as bool? ?? _dvcEnabled;
+        _replayGainEnabled = m['replayGainEnabled'] as bool? ?? _replayGainEnabled;
+        _fadeOnPlayPause = m['fadeOnPlayPause'] as bool? ?? _fadeOnPlayPause;
+        _bufferSizeMs = (m['bufferSizeMs'] as num?)?.toInt() ?? _bufferSizeMs;
+        _resamplerQuality = m['resamplerQuality'] as String? ?? _resamplerQuality;
         _shuffle = m['shuffle'] as bool? ?? _shuffle;
         _repeatMode = (m['repeatMode'] as num?)?.toInt() ?? _repeatMode;
         _lastPlayedPath = m['lastPath'] as String?;
@@ -440,7 +500,17 @@ class _MelopiiShellState extends State<MelopiiShell>
         'restorePosition': _restorePosition,
         'crossfadeMs': _crossfadeMs,
         'globalDsp': _globalDsp,
+        'globalMediaFxMode': _globalMediaFxMode.index,
         'callRingBoost': _callRingBoost,
+        'callBooster': _callBooster,
+        'ringtoneBooster': _ringtoneBooster,
+        'smartEngineEnabled': _smartEngineEnabled,
+        'smartEngineMode': _smartEngineMode.index,
+        'dvcEnabled': _dvcEnabled,
+        'replayGainEnabled': _replayGainEnabled,
+        'fadeOnPlayPause': _fadeOnPlayPause,
+        'bufferSizeMs': _bufferSizeMs,
+        'resamplerQuality': _resamplerQuality,
         'shuffle': _shuffle,
         'repeatMode': _repeatMode,
         'lastPath': curPath,
@@ -592,15 +662,79 @@ class _MelopiiShellState extends State<MelopiiShell>
     _syncGlobalDsp();
   }
 
+  Future<void> _refreshSmartAudioContext() async {
+    try {
+      final map = await _channel.invokeMethod<Map<dynamic, dynamic>>('getSmartAudioContext');
+      if (map != null && mounted) {
+        setState(() {
+          _detectedSourceType = map['sourceType'] as String? ?? _detectedSourceType;
+          _detectedSourceLabel = map['sourceLabel'] as String? ?? _detectedSourceLabel;
+          _detectedOutputType = map['outputType'] as String? ?? _detectedOutputType;
+          _detectedOutputLabel = map['outputLabel'] as String? ?? _detectedOutputLabel;
+          _outputDevice = _detectedOutputLabel;
+        });
+        if (_smartEngineEnabled) _applySmartEngineProfile();
+      }
+    } catch (_) {}
+  }
+
+  void _applySmartEngineProfile() {
+    if (!_smartEngineEnabled) return;
+    final srcKey = 'src_$_detectedSourceType';
+    final outKey = 'out_$_detectedOutputType';
+    final srcProf = (_smartEngineMode == SmartEngineMode.custom ? _smartCustomProfiles[srcKey] : null) ??
+        kDefaultSmartProfiles[srcKey] ??
+        kDefaultSmartProfiles['src_music']!;
+    final outProf = (_smartEngineMode == SmartEngineMode.custom ? _smartCustomProfiles[outKey] : null) ??
+        kDefaultSmartProfiles[outKey] ??
+        kDefaultSmartProfiles['out_device_speaker']!;
+
+    final blendedBands = List<double>.generate(
+      10,
+      (i) => ((srcProf.bands[i] * 0.65) + (outProf.bands[i] * 0.35)).clamp(-15.0, 15.0),
+    );
+    final blendedBass = ((srcProf.bass + outProf.bass) * 0.5).clamp(0.0, 100.0);
+    final blendedTreble = ((srcProf.treble + outProf.treble) * 0.5).clamp(0.0, 100.0);
+    final blendedVirt = ((srcProf.virtualize * 0.7) + (outProf.virtualize * 0.3)).clamp(0.0, 100.0);
+
+    setState(() {
+      _presetName = _smartEngineMode == SmartEngineMode.auto
+          ? 'Smart: ${srcProf.label}'
+          : 'Custom: ${srcProf.label}';
+      for (int i = 0; i < 10; i++) {
+        _bands[i] = blendedBands[i];
+        _engine.setEqBand(i, blendedBands[i]);
+      }
+      _bass = blendedBass;
+      _treble = blendedTreble;
+      _virtualization = blendedVirt;
+    });
+    _engine.setTone(_bass, _treble, _balance, _toneEnabled);
+    _engine.setVirtualization(_virtualization);
+    _syncGlobalDsp();
+  }
+
   Future<void> _syncGlobalDsp() async {
     _scheduleSaveState();
+    final active = _globalMediaFxMode != GlobalMediaFxMode.off || _globalDsp;
+    final useCustom = _globalMediaFxMode == GlobalMediaFxMode.custom;
+    final bands = useCustom ? _customGlobalBands : _bands;
+    final bass = useCustom ? _customGlobalBass : _bass;
+    final virt = useCustom
+        ? (_customGlobalVirtualize * 10.0)
+        : (_soundstageEnabled ? (_virtualization * 10.0).clamp(0.0, 1000.0) : 0.0);
+    final loud = useCustom
+        ? (_customGlobalLoudness * 10.0 + (_customGlobalBoost ? 250.0 : 0.0))
+        : (_loudness * 10.0 + (_soundBoost ? 250.0 : 0.0) + (_preamp * 50.0)).clamp(0.0, 1200.0);
+    final revPreset = useCustom && _customGlobalReverbMix > 10.0 ? 2 : (_reverbEnabled && _reverbMix > 10.0 ? 2 : 0);
     try {
       await _channel.invokeMethod('applyGlobalDsp', {
-        'enabled': _globalDsp && _master,
-        'bands': _bands,
-        'bassStrength': ((_bass - 50.0) * 16.0).clamp(0.0, 1000.0).toInt(),
-        'virtualizerStrength': _soundstageEnabled ? _stereoWidth.toInt() : 0,
-        'loudnessMb': (_preamp * 60.0).clamp(0.0, 1000.0).toInt(),
+        'enabled': active && _master,
+        'bands': bands,
+        'bassStrength': ((bass - 50.0) * 16.0).clamp(0.0, 1000.0).toInt(),
+        'virtualizerStrength': virt.toInt().clamp(0, 1000),
+        'loudnessMb': loud.toInt().clamp(0, 1200),
+        'reverbPreset': revPreset,
       });
     } catch (_) {}
   }
@@ -1694,7 +1828,33 @@ class _MelopiiShellState extends State<MelopiiShell>
                   ),
                   SettingsTab(
                     globalDsp: _globalDsp,
-                    callRingBoost: _callRingBoost,
+                    globalMediaFxMode: _globalMediaFxMode,
+                    callBooster: _callBooster,
+                    ringtoneBooster: _ringtoneBooster,
+                    customGlobalBands: _customGlobalBands,
+                    customGlobalPreamp: _customGlobalPreamp,
+                    customGlobalBass: _customGlobalBass,
+                    customGlobalTreble: _customGlobalTreble,
+                    customGlobalBalance: _customGlobalBalance,
+                    customGlobalVirtualize: _customGlobalVirtualize,
+                    customGlobalReverbMix: _customGlobalReverbMix,
+                    customGlobalRotation3d: _customGlobalRotation3d,
+                    customGlobalPitch: _customGlobalPitch,
+                    customGlobalLoudness: _customGlobalLoudness,
+                    customGlobalBoost: _customGlobalBoost,
+                    customGlobalOptimize: _customGlobalOptimize,
+                    smartEngineEnabled: _smartEngineEnabled,
+                    smartEngineMode: _smartEngineMode,
+                    detectedSourceType: _detectedSourceType,
+                    detectedSourceLabel: _detectedSourceLabel,
+                    detectedOutputType: _detectedOutputType,
+                    detectedOutputLabel: _detectedOutputLabel,
+                    smartCustomProfiles: _smartCustomProfiles,
+                    dvcEnabled: _dvcEnabled,
+                    replayGainEnabled: _replayGainEnabled,
+                    fadeOnPlayPause: _fadeOnPlayPause,
+                    bufferSizeMs: _bufferSizeMs,
+                    resamplerQuality: _resamplerQuality,
                     visEnabled: _visEnabled,
                     visOpacity: _visOpacity,
                     launcherIconVisible: _launcherIconVisible,
@@ -1727,9 +1887,100 @@ class _MelopiiShellState extends State<MelopiiShell>
                       setState(() => _globalDsp = v);
                       _syncGlobalDsp();
                     },
+                    onGlobalMediaFxModeChanged: (m) {
+                      setState(() {
+                        _globalMediaFxMode = m;
+                        _globalDsp = m != GlobalMediaFxMode.off;
+                      });
+                      _syncGlobalDsp();
+                    },
                     onCallRingBoostChanged: (v) {
                       setState(() => _callRingBoost = v);
-                      _channel.invokeMethod('setCallRingBoost', {'enable': v});
+                      _channel.invokeMethod('setDeviceBoosts', {'callBoost': _callBooster, 'ringBoost': _ringtoneBooster});
+                    },
+                    onCallBoosterChanged: (v) {
+                      setState(() => _callBooster = v);
+                      _channel.invokeMethod('setDeviceBoosts', {'callBoost': v, 'ringBoost': _ringtoneBooster});
+                      _scheduleSaveState();
+                    },
+                    onRingtoneBoosterChanged: (v) {
+                      setState(() => _ringtoneBooster = v);
+                      _channel.invokeMethod('setDeviceBoosts', {'callBoost': _callBooster, 'ringBoost': v});
+                      _scheduleSaveState();
+                    },
+                    onCustomGlobalBandChanged: (i, v) {
+                      setState(() => _customGlobalBands[i] = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalPreampChanged: (v) {
+                      setState(() => _customGlobalPreamp = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalBassChanged: (v) {
+                      setState(() => _customGlobalBass = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalTrebleChanged: (v) {
+                      setState(() => _customGlobalTreble = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalBalanceChanged: (v) => setState(() => _customGlobalBalance = v),
+                    onCustomGlobalVirtualizeChanged: (v) {
+                      setState(() => _customGlobalVirtualize = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalReverbMixChanged: (v) {
+                      setState(() => _customGlobalReverbMix = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalRotation3dChanged: (v) => setState(() => _customGlobalRotation3d = v),
+                    onCustomGlobalPitchChanged: (v) => setState(() => _customGlobalPitch = v),
+                    onCustomGlobalLoudnessChanged: (v) {
+                      setState(() => _customGlobalLoudness = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalBoostChanged: (v) {
+                      setState(() => _customGlobalBoost = v);
+                      _syncGlobalDsp();
+                    },
+                    onCustomGlobalOptimizeChanged: (v) => setState(() => _customGlobalOptimize = v),
+                    onSmartEngineEnabledChanged: (v) {
+                      setState(() => _smartEngineEnabled = v);
+                      if (v) _applySmartEngineProfile();
+                      _scheduleSaveState();
+                    },
+                    onSmartEngineModeChanged: (m) {
+                      setState(() => _smartEngineMode = m);
+                      if (_smartEngineEnabled) _applySmartEngineProfile();
+                      _scheduleSaveState();
+                    },
+                    onSmartCustomProfileChanged: (p) {
+                      setState(() => _smartCustomProfiles[p.key] = p);
+                      if (_smartEngineEnabled && _smartEngineMode == SmartEngineMode.custom) {
+                        _applySmartEngineProfile();
+                      }
+                      _scheduleSaveState();
+                    },
+                    onRefreshSmartContext: _refreshSmartAudioContext,
+                    onDvcChanged: (v) {
+                      setState(() => _dvcEnabled = v);
+                      _scheduleSaveState();
+                    },
+                    onReplayGainChanged: (v) {
+                      setState(() => _replayGainEnabled = v);
+                      _scheduleSaveState();
+                    },
+                    onFadeOnPlayPauseChanged: (v) {
+                      setState(() => _fadeOnPlayPause = v);
+                      _scheduleSaveState();
+                    },
+                    onBufferSizeChanged: (v) {
+                      setState(() => _bufferSizeMs = v);
+                      _scheduleSaveState();
+                    },
+                    onResamplerQualityChanged: (q) {
+                      setState(() => _resamplerQuality = q);
+                      _scheduleSaveState();
                     },
                     onVisEnabledChanged: (v) => setState(() => _visEnabled = v),
                     onVisOpacityChanged: (v) => setState(() => _visOpacity = v),
