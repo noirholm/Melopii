@@ -286,13 +286,13 @@ class _EqTabState extends State<EqTab> {
 
           Expanded(
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 320),
-              switchInCurve: Curves.easeOutQuart,
-              switchOutCurve: Curves.easeInCubic,
+              duration: const Duration(milliseconds: 300),
+              switchInCurve: const Interval(0.32, 1.0, curve: Curves.easeOutCubic),
+              switchOutCurve: const Interval(0.0, 0.36, curve: Curves.easeInCubic),
               transitionBuilder: (child, anim) => FadeTransition(
                 opacity: anim,
                 child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
+                  scale: Tween<double>(begin: 0.96, end: 1.0).animate(anim),
                   child: child,
                 ),
               ),

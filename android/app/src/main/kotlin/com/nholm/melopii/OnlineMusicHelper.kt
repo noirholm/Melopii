@@ -54,6 +54,12 @@ class OnlineMusicHelper(private val context: Context) {
 
     fun searchOnline(query: String, limit: Int = 25): List<Map<String, Any>> {
         if (query.isBlank()) return emptyList()
+        val withSongsFilter = searchOnlineInternal(query, limit, "EgWKAQIIAWoKEAMQBBAJEAoQBQ==")
+        if (withSongsFilter.isNotEmpty()) return withSongsFilter
+        return searchOnlineInternal(query, limit, null)
+    }
+
+    private fun searchOnlineInternal(query: String, limit: Int, params: String?): List<Map<String, Any>> {
         val body = JSONObject().apply {
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
@@ -64,8 +70,7 @@ class OnlineMusicHelper(private val context: Context) {
                 })
             })
             put("query", query.trim())
-            // Songs filter on YTM
-            put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
+            if (params != null) put("params", params)
         }
 
         val respStr = httpPost(
@@ -82,6 +87,26 @@ class OnlineMusicHelper(private val context: Context) {
         val results = mutableListOf<Map<String, Any>>()
         collectRenderers(root, results, limit)
         return results
+    }
+
+    fun getHomeFeed(): List<Map<String, Any>> {
+        val sections = listOf(
+            "New Releases" to "new music releases 2026 hits",
+            "Trending Now" to "top global trending songs",
+            "Chill & Lo-Fi Mix" to "lofi chill beats mix",
+            "Anime & Electronic" to "anime opening electronic hits"
+        )
+        val pool = Executors.newFixedThreadPool(4)
+        val futures = sections.map { (title, q) ->
+            pool.submit(Callable<Map<String, Any>> {
+                val tracks = searchOnline(q, limit = 10)
+                mapOf("title" to title, "tracks" to tracks)
+            })
+        }
+        val out = futures.mapNotNull { runCatching { it.get() }.getOrNull() }
+            .filter { (it["tracks"] as? List<*>)?.isNotEmpty() == true }
+        pool.shutdown()
+        return out
     }
 
     private fun collectRenderers(node: Any?, out: MutableList<Map<String, Any>>, limit: Int) {
@@ -230,6 +255,7 @@ class OnlineMusicHelper(private val context: Context) {
             val formats = streaming.optJSONArray("adaptiveFormats") ?: continue
 
             var bestUrl: String? = null
+            var bestLen = -1L
             var bestBitrate = -1
             for (i in 0 until formats.length()) {
                 val f = formats.optJSONObject(i) ?: continue
@@ -242,11 +268,12 @@ class OnlineMusicHelper(private val context: Context) {
                     if (score > bestBitrate) {
                         bestBitrate = score
                         bestUrl = url
+                        bestLen = f.optString("contentLength").toLongOrNull() ?: -1L
                     }
                 }
             }
 
-            if (bestUrl != null && downloadToFile(bestUrl, client.userAgent, target)) {
+            if (bestUrl != null && downloadToFile(bestUrl, client.userAgent, target, bestLen)) {
                 pruneCacheIfNeeded()
                 return target.absolutePath
             }
@@ -488,22 +515,55 @@ class OnlineMusicHelper(private val context: Context) {
         return if (idRegex.matches(trimmed)) trimmed else null
     }
 
-    private fun downloadToFile(urlStr: String, ua: String, dest: File): Boolean {
+    private fun downloadToFile(urlStr: String, ua: String, dest: File, contentLen: Long = -1L): Boolean {
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
         return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 20000
-                setRequestProperty("User-Agent", ua)
-            }
-            if (conn.responseCode !in 200..299) return false
-            conn.inputStream.use { inp ->
-                FileOutputStream(tmp).use { out ->
-                    val buf = ByteArray(16384)
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
+            FileOutputStream(tmp).use { out ->
+                if (contentLen > 0) {
+                    val chunk = 512L * 1024L
+                    var offset = 0L
+                    while (offset < contentLen) {
+                        val end = (offset + chunk - 1).coerceAtMost(contentLen - 1)
+                        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 10000
+                            readTimeout = 15000
+                            setRequestProperty("User-Agent", ua)
+                            setRequestProperty("Range", "bytes=$offset-$end")
+                        }
+                        val code = conn.responseCode
+                        if (code !in 200..299) {
+                            conn.disconnect()
+                            return false
+                        }
+                        var readTotal = 0L
+                        conn.inputStream.use { inp ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                readTotal += n
+                            }
+                        }
+                        conn.disconnect()
+                        if (readTotal <= 0) break
+                        offset += readTotal
+                        if (code == 200) break // server sent full file
+                    }
+                } else {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 20000
+                        setRequestProperty("User-Agent", ua)
+                    }
+                    if (conn.responseCode !in 200..299) return false
+                    conn.inputStream.use { inp ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
                     }
                 }
             }

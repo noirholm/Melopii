@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -98,9 +99,13 @@ class _MelopiiShellState extends State<MelopiiShell>
   final _engine = SoundWebsEngine.instance;
   final _telemetry = PlayerTelemetry();
   final _libraryKey = GlobalKey<LibraryTabState>();
+  final _guideDockLibKey = GlobalKey();
+  final _guideDockEqKey = GlobalKey();
+  final _guideDockSetKey = GlobalKey();
   final _pageCtrl = PageController(initialPage: 0);
   late final AnimationController _sheetCtrl;
   Rect? _playerMorphOrigin;
+  int _idlePollSkip = 0;
 
   int _tab = 0; // 0: Playlist, 1: Equalizer, 2: Settings
   bool _openPlayerOnTap = false;
@@ -327,6 +332,7 @@ class _MelopiiShellState extends State<MelopiiShell>
 
     _pollTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!mounted) return;
+      if (!_telemetry.isPlaying && (++_idlePollSkip % 4 != 0)) return;
       _telemetry.poll(
         _visEnabled && _sheetCtrl.value > 0.35,
         spinPhase: _visEnabled && _visMode == VisMode.withAlbumArt,
@@ -2371,20 +2377,25 @@ class _MelopiiShellState extends State<MelopiiShell>
                   ),
                 );
               },
-              child: Container(
-                height: 58.0 + bottomPad,
-                padding: EdgeInsets.only(bottom: bottomPad),
-                decoration: BoxDecoration(
-                  color: const Color(0xF50E0E14),
-                  border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.07), width: 0.6)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _dockItem(0, Icons.library_music_rounded, 'Playlist', cs),
-                    _dockItem(1, Icons.equalizer_rounded, 'Equalizer', cs),
-                    _dockItem(2, Icons.tune_rounded, 'Settings', cs),
-                  ],
+              child: ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  child: Container(
+                    height: 64.0 + bottomPad,
+                    padding: EdgeInsets.only(bottom: bottomPad),
+                    decoration: BoxDecoration(
+                      color: const Color(0xCC0E0E16),
+                      border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.08), width: 0.6)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _dockItem(0, Icons.library_music_rounded, 'Library', cs, key: _guideDockLibKey),
+                        _dockItem(1, Icons.equalizer_rounded, 'Equalizer', cs, key: _guideDockEqKey),
+                        _dockItem(2, Icons.tune_rounded, 'Settings', cs, key: _guideDockSetKey),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2426,7 +2437,14 @@ class _MelopiiShellState extends State<MelopiiShell>
                 rating: _ratings[currentTrack?['path']] ?? 0,
                 albumCornerRadius: _albumCornerRadius,
                 sleepMinutesRemaining: _sleepMinutesRemaining,
-                onDragUpdate: (delta) => _sheetCtrl.value = (_sheetCtrl.value + delta).clamp(0.0, 1.0),
+                onDragUpdate: (delta) {
+                  if (delta < 0 && _sheetCtrl.value > 0.92 && _playerMorphOrigin == null) {
+                    _libraryKey.currentState?.restorePlaybackSource();
+                    final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
+                    if (r != null) setState(() => _playerMorphOrigin = r);
+                  }
+                  _sheetCtrl.value = (_sheetCtrl.value + delta).clamp(0.0, 1.0);
+                },
                 onDragEnd: (vel) {
                   if (vel > 280) {
                     _animateSheet(1.0, velocity: 1.5);
@@ -2567,116 +2585,230 @@ class _MelopiiShellState extends State<MelopiiShell>
     );
   }
 
-  Widget _dockItem(int index, IconData icon, String label, ColorScheme cs) {
+  Widget _dockItem(int index, IconData icon, String label, ColorScheme cs, {Key? key}) {
     final active = _tab == index;
     return GestureDetector(
+      key: key,
       behavior: HitTestBehavior.opaque,
       onTap: () => _switchTab(index),
       child: SizedBox(
-        width: 96,
-        height: 58,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              padding: EdgeInsets.symmetric(horizontal: active ? 16 : 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: active ? cs.primary.withValues(alpha: 0.16) : Colors.transparent,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(icon, size: 20, color: active ? cs.primary : SwTheme.textMuted),
+        width: 104,
+        height: 62,
+        child: Center(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutQuart,
+            padding: EdgeInsets.symmetric(horizontal: active ? 20 : 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: active ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+              borderRadius: BorderRadius.circular(24),
+              border: active ? Border.all(color: cs.primary.withValues(alpha: 0.38), width: 1.0) : null,
+              boxShadow: active
+                  ? [BoxShadow(color: cs.primary.withValues(alpha: 0.24), blurRadius: 16)]
+                  : null,
             ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                color: active ? cs.primary : SwTheme.textMuted,
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: active ? 27 : 25,
+                  color: active ? cs.primary : SwTheme.textMuted,
+                  shadows: active
+                      ? [Shadow(color: cs.primary.withValues(alpha: 0.50), blurRadius: 10)]
+                      : null,
+                ),
+                if (active) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
+  Rect? _rectForKey(GlobalKey k) {
+    final ctx = k.currentContext;
+    if (ctx == null) return null;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
   Widget _buildFirstUseGuide(ColorScheme cs) {
-    const tips = [
-      ('Tap to Play & Morph', 'Tap any song or its cover to start playing and morph seamlessly into the Full Player.'),
-      ('Long-Press Actions', 'Long-press album art for quick actions, or long-press a song row to enter multi-select mode.'),
-      ('3-Star Visualizer & DJ Disc', 'Tap the 3-Star icon to cycle modes (1: Glow, 2: Disc, 3: Fullscreen, Off). Spin the disc with your finger like a DJ!'),
-      ('Gestures & Back Navigation', 'Swipe down anywhere on the player to minimize, swipe up on art for Lyrics, and pinch or swipe down in library to go back.'),
+    final size = MediaQuery.of(context).size;
+    final topPad = MediaQuery.of(context).padding.top;
+    final libRect = _rectForKey(_guideDockLibKey);
+    final eqRect = _rectForKey(_guideDockEqKey);
+    final setRect = _rectForKey(_guideDockSetKey);
+    final headerRect = Rect.fromLTWH(16, topPad + 8, size.width - 32, 64);
+
+    final steps = <(Rect, String, String)>[
+      (
+        headerRect,
+        'Library, Online & Spotify',
+        'Browse local folders, stream Online Music feeds, or import any public Spotify playlist from the Library list.',
+      ),
+      (
+        libRect ?? Rect.fromLTWH(20, size.height - 90, 100, 56),
+        'Tap to Play & Morph',
+        'Tap any song to morph directly into the Full Player. Swipe down anywhere on the player to return to the active playlist.',
+      ),
+      (
+        eqRect ?? Rect.fromLTWH(size.width / 2 - 50, size.height - 90, 100, 56),
+        'Dual-Tab EQ & Decks',
+        'Tune 10-Band, 15-Band, or Parametric EQ plus Virtualizer, 6-Knob Reverb, 3D Rotation, Pitch, and Sound Boost.',
+      ),
+      (
+        setRect ?? Rect.fromLTWH(size.width - 120, size.height - 90, 100, 56),
+        'Smart Source, Device FX & Widgets',
+        'Customize Liquid/Frost/Material You home widgets, global Device FX, and per-app Smart EQ profiles.',
+      ),
     ];
-    final tip = tips[_guideStep.clamp(0, tips.length - 1)];
+
+    final idx = _guideStep.clamp(0, steps.length - 1);
+    final (targetRect, title, desc) = steps[idx];
+    final showBelow = targetRect.center.dy < size.height * 0.45;
+
     return Positioned.fill(
-      child: Container(
-        color: Colors.black.withValues(alpha: 0.68),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 28),
-        child: Container(
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            color: const Color(0xF0181822),
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
-            boxShadow: [
-              BoxShadow(color: cs.primary.withValues(alpha: 0.25), blurRadius: 32),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.auto_awesome_rounded, color: cs.primary, size: 22),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(tip.$1, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                  ),
-                  Text('${_guideStep + 1}/${tips.length}', style: const TextStyle(fontSize: 12, color: SwTheme.textMuted)),
-                ],
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: () {
+                if (_guideStep + 1 < steps.length) {
+                  setState(() => _guideStep++);
+                } else {
+                  setState(() {
+                    _showFirstGuide = false;
+                    _firstGuideShown = true;
+                  });
+                  _scheduleSaveState();
+                }
+              },
+              child: CustomPaint(
+                painter: _SpotlightHolePainter(
+                  target: targetRect.inflate(6),
+                  glowColor: cs.primary,
+                ),
               ),
-              const SizedBox(height: 10),
-              Text(tip.$2, style: const TextStyle(fontSize: 13.5, height: 1.45, color: SwTheme.textSecondary)),
-              const SizedBox(height: 18),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        _showFirstGuide = false;
-                        _firstGuideShown = true;
-                      });
-                      _scheduleSaveState();
-                    },
-                    child: const Text('Skip'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () {
-                      if (_guideStep + 1 < tips.length) {
-                        setState(() => _guideStep++);
-                      } else {
-                        setState(() {
-                          _showFirstGuide = false;
-                          _firstGuideShown = true;
-                        });
-                        _scheduleSaveState();
-                      }
-                    },
-                    child: Text(_guideStep + 1 < tips.length ? 'Next' : 'Got it'),
-                  ),
-                ],
-              ),
-            ],
+            ),
           ),
-        ),
+          Positioned(
+            left: 22,
+            right: 22,
+            top: showBelow ? (targetRect.bottom + 18) : null,
+            bottom: showBelow ? null : (size.height - targetRect.top + 18),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(24),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                child: Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC14141E),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.auto_awesome_rounded, color: cs.primary, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+                          Text('${idx + 1}/${steps.length}', style: const TextStyle(fontSize: 12, color: SwTheme.textMuted)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(desc, style: const TextStyle(fontSize: 13, height: 1.45, color: SwTheme.textSecondary)),
+                      const SizedBox(height: 14),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _showFirstGuide = false;
+                                _firstGuideShown = true;
+                              });
+                              _scheduleSaveState();
+                            },
+                            child: const Text('Skip'),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () {
+                              if (_guideStep + 1 < steps.length) {
+                                setState(() => _guideStep++);
+                              } else {
+                                setState(() {
+                                  _showFirstGuide = false;
+                                  _firstGuideShown = true;
+                                });
+                                _scheduleSaveState();
+                              }
+                            },
+                            child: Text(_guideStep + 1 < steps.length ? 'Next' : 'Got it'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+class _SpotlightHolePainter extends CustomPainter {
+  final Rect target;
+  final Color glowColor;
+
+  _SpotlightHolePainter({required this.target, required this.glowColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final full = Path()..addRect(Offset.zero & size);
+    final holeR = RRect.fromRectAndRadius(target, const Radius.circular(22));
+    final hole = Path()..addRRect(holeR);
+    final scrim = Path.combine(PathOperation.difference, full, hole);
+
+    canvas.drawPath(scrim, Paint()..color = Colors.black.withValues(alpha: 0.72));
+    canvas.drawRRect(
+      holeR,
+      Paint()
+        ..color = glowColor.withValues(alpha: 0.55)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+    );
+    canvas.drawRRect(
+      holeR,
+      Paint()
+        ..color = glowColor.withValues(alpha: 0.85)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SpotlightHolePainter old) =>
+      old.target != target || old.glowColor != glowColor;
 }

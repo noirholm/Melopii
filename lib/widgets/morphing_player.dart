@@ -337,7 +337,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final sheetBottom = useTileMorph
         ? lerpDouble(size.height - origin.bottom, 0.0, easedP)!
         : lerpDouble(widget.miniBottom + 6.0, 0.0, easedP)!;
-    final tileMorphOpacity = useTileMorph ? Curves.easeOut.transform((p * 3.2).clamp(0.0, 1.0)) : 1.0;
+    final tileMorphOpacity = useTileMorph ? Curves.easeOut.transform((p * 5.0).clamp(0.0, 1.0)) : 1.0;
 
     return AnimatedBuilder(
       animation: _discMorphCtrl,
@@ -352,8 +352,8 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final fullArtTop = topPad + lerpDouble(62.0, 82.0, discT)!;
 
     final miniArtSize = 44.0;
-    final miniArtLeft = 10.0;
-    final miniArtTop = (miniHeight - miniArtSize) / 2.0;
+    final miniArtLeft = useTileMorph ? 16.0 : 10.0;
+    final miniArtTop = useTileMorph ? ((origin.height - miniArtSize) / 2.0).clamp(4.0, 40.0) : (miniHeight - miniArtSize) / 2.0;
 
     final artLeft = lerpDouble(miniArtLeft, fullArtLeft, easedP)!;
     final artTop = lerpDouble(miniArtTop, fullArtTop, easedP)!;
@@ -400,43 +400,11 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                         ],
                       ),
                     ),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    padding: EdgeInsets.zero,
                     child: Stack(
                       children: [
-                        Row(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(isDiskMode ? miniArtSize / 2 : 14),
-                              child: SizedBox(
-                                width: miniArtSize,
-                                height: miniArtSize,
-                                child: widget.albumArt != null
-                                    ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
-                                    : Icon(Icons.music_note_rounded, color: cs.primary),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                  Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              icon: Icon(widget.telemetry.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: SwTheme.textPrimary),
-                              onPressed: widget.onPlayPause,
-                            ),
-                          ],
-                        ),
-                        Positioned(
-                          left: 6,
-                          right: 6,
-                          bottom: 0,
-                          height: 2.2,
+                        // Liquid Fill Frosted Seek
+                        Positioned.fill(
                           child: ListenableBuilder(
                             listenable: widget.telemetry,
                             builder: (_, __) {
@@ -447,16 +415,55 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                 alignment: Alignment.centerLeft,
                                 child: FractionallySizedBox(
                                   widthFactor: frac,
+                                  heightFactor: 1.0,
                                   child: Container(
                                     decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(2),
-                                      gradient: LinearGradient(colors: [cs.secondary, cs.primary]),
-                                      boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.55), blurRadius: 6)],
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          cs.primary.withValues(alpha: 0.24),
+                                          cs.secondary.withValues(alpha: 0.14),
+                                        ],
+                                      ),
+                                      border: Border(
+                                        right: BorderSide(color: cs.primary.withValues(alpha: 0.55), width: 1.8),
+                                      ),
                                     ),
                                   ),
                                 ),
                               );
                             },
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(isDiskMode ? miniArtSize / 2 : 14),
+                                child: SizedBox(
+                                  width: miniArtSize,
+                                  height: miniArtSize,
+                                  child: widget.albumArt != null
+                                      ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
+                                      : Icon(Icons.music_note_rounded, color: cs.primary),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(title, textAlign: TextAlign.left, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                    Text(artist, textAlign: TextAlign.left, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                icon: Icon(widget.telemetry.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: SwTheme.textPrimary),
+                                onPressed: widget.onPlayPause,
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -557,90 +564,70 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
 
                 // Mini-Player Content (slides up & fades in from bottom nav like Poweramp)
                 if (!useTileMorph && miniOpacity > 0.01)
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 0,
-                    height: 2.2,
-                    child: Opacity(
-                      opacity: miniOpacity,
-                      child: ListenableBuilder(
-                        listenable: widget.telemetry,
-                        builder: (_, __) {
-                          final frac = widget.telemetry.durationMs > 0
-                              ? (widget.telemetry.positionMs / widget.telemetry.durationMs).clamp(0.0, 1.0)
-                              : 0.0;
-                          return Align(
-                            alignment: Alignment.centerLeft,
-                            child: FractionallySizedBox(
-                              widthFactor: frac,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(2),
-                                  gradient: LinearGradient(colors: [cs.secondary, cs.primary]),
-                                  boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.55), blurRadius: 6)],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                if (!useTileMorph && miniOpacity > 0.01)
                   Opacity(
                     opacity: miniOpacity,
                     child: Transform.translate(
                       offset: Offset(0, (1.0 - miniOpacity) * 18.0),
-                      child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onExpand,
-                      onHorizontalDragEnd: (d) {
-                        final vx = d.primaryVelocity ?? 0;
-                        if (vx < -200) {
-                          HapticFeedback.selectionClick();
-                          widget.onNext();
-                        } else if (vx > 200) {
-                          HapticFeedback.selectionClick();
-                          widget.onPrev();
-                        }
-                      },
-                      child: Column(
+                      child: Stack(
                         children: [
-                          ListenableBuilder(
-                            listenable: widget.telemetry,
-                            builder: (_, __) {
-                              final dur = widget.telemetry.durationMs;
-                              final ratio = dur > 0 ? (widget.telemetry.positionMs / dur).clamp(0.0, 1.0) : 0.0;
-                              return Align(
-                                alignment: Alignment.centerLeft,
-                                child: FractionallySizedBox(
-                                  widthFactor: ratio,
-                                  child: Container(
-                                    height: 2.0,
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(colors: [cs.secondary, cs.primary]),
+                          // Liquid Fill Frosted Seek across the mini-player pill
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: ListenableBuilder(
+                                listenable: widget.telemetry,
+                                builder: (_, __) {
+                                  final dur = widget.telemetry.durationMs;
+                                  final ratio = dur > 0 ? (widget.telemetry.positionMs / dur).clamp(0.0, 1.0) : 0.0;
+                                  return Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: FractionallySizedBox(
+                                      widthFactor: ratio,
+                                      heightFactor: 1.0,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            colors: [
+                                              cs.primary.withValues(alpha: 0.24),
+                                              cs.secondary.withValues(alpha: 0.14),
+                                            ],
+                                          ),
+                                          border: Border(
+                                            right: BorderSide(color: cs.primary.withValues(alpha: 0.55), width: 1.8),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                              );
-                            },
+                                  );
+                                },
+                              ),
+                            ),
                           ),
-                          Expanded(
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: widget.onExpand,
+                            onHorizontalDragEnd: (d) {
+                              final vx = d.primaryVelocity ?? 0;
+                              if (vx < -200) {
+                                HapticFeedback.selectionClick();
+                                widget.onNext();
+                              } else if (vx > 200) {
+                                HapticFeedback.selectionClick();
+                                widget.onPrev();
+                              }
+                            },
                             child: Padding(
                               padding: const EdgeInsets.only(left: 64, right: 4),
                               child: Row(
                                 children: [
                                   Expanded(
-                                    child: AnimatedSwitcher(
-                                      duration: const Duration(milliseconds: 200),
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
                                       child: Column(
-                                        key: ValueKey(widget.currentTrack?['path']),
                                         mainAxisAlignment: MainAxisAlignment.center,
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                          Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.2, color: SwTheme.textSecondary)),
+                                          Text(title, textAlign: TextAlign.left, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                          Text(artist, textAlign: TextAlign.left, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.2, color: SwTheme.textSecondary)),
                                         ],
                                       ),
                                     ),
@@ -676,9 +663,33 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                               ),
                             ),
                           ),
+                          // Tap-and-hold top edge to scrub/seek directly on the mini-player pill
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            height: 20,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onLongPressStart: (d) {
+                                HapticFeedback.mediumImpact();
+                                final dur = widget.telemetry.durationMs;
+                                if (dur > 0 && sheetWidth > 0) {
+                                  final frac = (d.localPosition.dx / sheetWidth).clamp(0.0, 1.0);
+                                  widget.onSeek((frac * dur).round());
+                                }
+                              },
+                              onLongPressMoveUpdate: (d) {
+                                final dur = widget.telemetry.durationMs;
+                                if (dur > 0 && sheetWidth > 0) {
+                                  final frac = (d.localPosition.dx / sheetWidth).clamp(0.0, 1.0);
+                                  widget.onSeek((frac * dur).round());
+                                }
+                              },
+                            ),
+                          ),
                         ],
                       ),
-                    ),
                     ),
                   ),
 

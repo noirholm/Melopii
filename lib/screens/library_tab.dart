@@ -78,7 +78,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   static final ValueNotifier<(int, int)?> spotifyProgress = ValueNotifier(null);
   final TextEditingController _onlineSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _onlineResults = const [];
+  List<Map<String, dynamic>> _onlineFeed = const [];
   bool _onlineLoading = false;
+  bool _onlineFeedLoading = false;
   bool _spotifyImporting = false;
   final Set<String> _downloadingIds = {};
 
@@ -691,22 +693,15 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                   scale: 1.0 + (_pinchScale - 1.0) * 0.18,
                   duration: const Duration(milliseconds: 90),
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 340),
-                    switchInCurve: Curves.easeOutQuart,
-                    switchOutCurve: Curves.easeInCubic,
+                    duration: const Duration(milliseconds: 300),
+                    switchInCurve: const Interval(0.32, 1.0, curve: Curves.easeOutCubic),
+                    switchOutCurve: const Interval(0.0, 0.36, curve: Curves.easeInCubic),
                     transitionBuilder: (child, anim) {
-                      final fade = CurvedAnimation(parent: anim, curve: const Interval(0.0, 0.88, curve: Curves.easeOut));
-                      final zoom = Tween<double>(begin: 0.92, end: 1.0).animate(
-                        CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
-                      );
-                      final slide = Tween<Offset>(begin: const Offset(0, 0.028), end: Offset.zero).animate(
-                        CurvedAnimation(parent: anim, curve: Curves.easeOutQuart),
-                      );
                       return FadeTransition(
-                        opacity: fade,
-                        child: SlideTransition(
-                          position: slide,
-                          child: ScaleTransition(scale: zoom, child: child),
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.96, end: 1.0).animate(anim),
+                          child: child,
                         ),
                       );
                     },
@@ -827,6 +822,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                 _activeGroupName = null;
                 _rebuildCacheIfNeeded();
               });
+              if (tabIdx == 9 && _onlineFeed.isEmpty && !_onlineFeedLoading) {
+                _loadOnlineHomeFeed();
+              }
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -1008,6 +1006,8 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     final style = _effectiveViewStyle;
     if (style == LibraryViewStyle.grid) {
       return GridView.builder(
+        cacheExtent: 320,
+        addAutomaticKeepAlives: false,
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 180),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 2,
@@ -1087,6 +1087,8 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
 
     final showArt = style == LibraryViewStyle.listArt;
     return ListView.builder(
+      cacheExtent: 320,
+      addAutomaticKeepAlives: false,
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 180),
       itemCount: tracks.length,
       itemBuilder: (_, i) {
@@ -1863,6 +1865,19 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     );
   }
 
+  Future<void> _loadOnlineHomeFeed() async {
+    setState(() => _onlineFeedLoading = true);
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('getOnlineHomeFeed');
+      if (!mounted) return;
+      setState(() {
+        _onlineFeed = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      });
+    } catch (_) {} finally {
+      if (mounted) setState(() => _onlineFeedLoading = false);
+    }
+  }
+
   Future<void> _runOnlineSearch(String query) async {
     final q = query.trim();
     if (q.isEmpty) return;
@@ -1958,18 +1973,106 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           ),
         ),
         const SizedBox(height: 6),
-        if (_onlineLoading)
+        if (_onlineLoading || (_onlineResults.isEmpty && _onlineFeedLoading && _onlineFeed.isEmpty))
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 24),
+            padding: const EdgeInsets.symmetric(vertical: 28),
             child: CircularProgressIndicator(color: cs.primary),
           )
+        else if (_onlineResults.isEmpty && _onlineFeed.isNotEmpty)
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadOnlineHomeFeed,
+              color: cs.primary,
+              child: ListView.builder(
+                cacheExtent: 320,
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 175),
+                itemCount: _onlineFeed.length,
+                itemBuilder: (_, secIdx) {
+                  final sec = _onlineFeed[secIdx];
+                  final secTitle = sec['title'] as String? ?? 'Discover';
+                  final items = (sec['tracks'] as List<dynamic>? ?? [])
+                      .map((e) => Map<String, dynamic>.from(e as Map))
+                      .toList();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10, bottom: 10),
+                        child: Text(
+                          secTitle,
+                          style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700, letterSpacing: -0.3),
+                        ),
+                      ),
+                      SizedBox(
+                        height: 176,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: items.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 12),
+                          itemBuilder: (_, i) {
+                            final t = items[i];
+                            final path = t['path'] as String? ?? '';
+                            final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
+                            final isCur = path == widget.currentPath;
+                            return SubtleSpringTap(
+                              scaleDown: 0.96,
+                              onTap: () => _playFromSource(items, i, sourceTab: 9, sourceGroup: null),
+                              child: SizedBox(
+                                width: 124,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Stack(
+                                      children: [
+                                        TrackArtThumbnail(path: artKey, size: 124, radius: 18),
+                                        if (isCur)
+                                          Positioned(
+                                            right: 6,
+                                            bottom: 6,
+                                            child: Container(
+                                              padding: const EdgeInsets.all(5),
+                                              decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary),
+                                              child: const Icon(Icons.graphic_eq_rounded, size: 14, color: Colors.black),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      t['title'] as String? ?? 'Unknown',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: isCur ? cs.primary : SwTheme.textPrimary),
+                                    ),
+                                    Text(
+                                      t['artist'] as String? ?? '',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11, color: SwTheme.textMuted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  );
+                },
+              ),
+            ),
+          )
         else if (_onlineResults.isEmpty)
-          const Expanded(
+          Expanded(
             child: Center(
-              child: Text(
-                'Search online music or import a Spotify playlist\nStreams play natively through Melopii DSP',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: SwTheme.textMuted, fontSize: 13.5),
+              child: SubtleSpringTap(
+                onTap: _loadOnlineHomeFeed,
+                child: GlassSurface(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  child: Text('Tap to Load Online Feed', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+                ),
               ),
             ),
           )

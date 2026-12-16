@@ -190,6 +190,12 @@ class MainActivity : FlutterActivity() {
                         result.success(if (path != null) extractAlbumArt(path) else null)
                     }
                 }
+                "getOnlineHomeFeed" -> {
+                    Thread {
+                        val feed = onlineMusicHelper.getHomeFeed()
+                        runOnUiThread { result.success(feed) }
+                    }.start()
+                }
                 "searchOnlineMusic" -> {
                     val query = call.argument<String>("query") ?: ""
                     val limit = call.argument<Int>("limit") ?: 25
