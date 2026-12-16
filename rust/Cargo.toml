@@ -1,0 +1,22 @@
+[package]
+name = "soundwebs_engine"
+version = "5.0.0"
+edition = "2021"
+
+[lib]
+name = "soundwebs_engine"
+crate-type = ["cdylib"]
+
+[dependencies]
+symphonia = { version = "0.5", features = ["all-codecs", "all-formats"] }
+oboe = "0.6"
+once_cell = "1.20"
+parking_lot = "0.12"
+log = "0.4"
+android_logger = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,1970 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+import 'data/milk_presets_100.dart';
+import 'data/presets.dart';
+import 'engine/art_cache.dart';
+import 'engine/player_state.dart';
+import 'engine/soundwebs_ffi.dart';
+import 'screens/eq_tab.dart';
+import 'screens/library_tab.dart';
+import 'screens/settings_tab.dart';
+import 'theme/soundwebs_theme.dart';
+import 'widgets/lyrics_sheet.dart';
+import 'widgets/milk_visualizer.dart';
+import 'widgets/morphing_player.dart';
+import 'widgets/wave_seekbar.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SoundWebsEngine.instance.init();
+  runApp(const MelopiiApp());
+}
+
+List<double> _computeWaveInIsolate(String path) {
+  return SoundWebsEngine.instance.computeWaveform(path);
+}
+
+class MelopiiApp extends StatefulWidget {
+  const MelopiiApp({super.key});
+
+  @override
+  State<MelopiiApp> createState() => _MelopiiAppState();
+}
+
+class _MelopiiAppState extends State<MelopiiApp> {
+  ColorScheme _scheme = const ColorScheme.dark(
+    primary: SwTheme.defaultPrimary,
+    secondary: SwTheme.defaultSecondary,
+    surface: SwTheme.canvas,
+    onPrimary: Color(0xFF1E175E),
+  );
+
+  Future<void> _updateDynamicColors(Uint8List? art, bool enabled) async {
+    if (art == null || !enabled) {
+      if (!mounted) return;
+      setState(() {
+        _scheme = const ColorScheme.dark(
+          primary: SwTheme.defaultPrimary,
+          secondary: SwTheme.defaultSecondary,
+          surface: SwTheme.canvas,
+          onPrimary: Color(0xFF1E175E),
+        );
+      });
+      return;
+    }
+    try {
+      final extracted = await ColorScheme.fromImageProvider(
+        provider: MemoryImage(art),
+        brightness: Brightness.dark,
+      );
+      if (mounted) setState(() => _scheme = extracted);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Melopii',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: _scheme,
+        scaffoldBackgroundColor: SwTheme.canvas,
+      ),
+      home: MelopiiShell(onArtChanged: _updateDynamicColors),
+    );
+  }
+}
+
+class MelopiiShell extends StatefulWidget {
+  final void Function(Uint8List? art, bool dynamicEnabled) onArtChanged;
+  const MelopiiShell({super.key, required this.onArtChanged});
+
+  @override
+  State<MelopiiShell> createState() => _MelopiiShellState();
+}
+
+class _MelopiiShellState extends State<MelopiiShell>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  final _engine = SoundWebsEngine.instance;
+  final _telemetry = PlayerTelemetry();
+  final _libraryKey = GlobalKey<LibraryTabState>();
+  final _pageCtrl = PageController(initialPage: 0);
+  late final AnimationController _sheetCtrl;
+
+  int _tab = 0; // 0: Playlist, 1: Equalizer, 2: Settings
+  bool _openPlayerOnTap = false;
+  bool _dynamicColors = true;
+  bool _colorfulKnobs = true;
+  double _albumCornerRadius = 26.0;
+  double _tempo = 1.0;
+  double _visOpacity = 0.85;
+  bool _gaplessPlayback = true;
+  bool _resumeOnHeadset = true;
+  bool _resumeOnBluetooth = true;
+  bool _strictMediaKeys = true;
+  bool _keepScreenOn = false;
+  bool _restorePosition = true;
+  int _crossfadeMs = 0;
+  SeekbarStyle _seekbarStyle = SeekbarStyle.ecg;
+  AlbumArtStyle _albumArtStyle = AlbumArtStyle.animeFrame;
+  VisMode _visMode = VisMode.overshadow;
+  VisAutoMode _visAutoMode = VisAutoMode.off;
+  bool _firstGuideShown = false;
+  bool _showIntro = true;
+  bool _showFirstGuide = false;
+  int _guideStep = 0;
+  LibraryViewStyle _libraryViewStyle = LibraryViewStyle.listArt;
+  bool _ignoreShortTracks = false;
+  final Set<String> _excludedFolders = {};
+  List<EqPreset> _userPresets = [];
+
+  List<Map<String, dynamic>> _library = [];
+  List<Map<String, dynamic>> _queue = [];
+  int _queueIndex = -1;
+  Uint8List? _albumArt;
+  List<double> _waveformBars = List.filled(72, 0.25);
+
+  bool _master = true;
+  String _presetName = 'Xpider Default';
+  double _preamp = 0.0;
+  final List<double> _bands = List.of(kSoundWebsPresets.first.gains);
+  bool _toneEnabled = true;
+  double _bass = 50.0;
+  double _treble = 50.0;
+  double _balance = 0.0;
+  bool _soundstageEnabled = true;
+  double _stereoWidth = 500.0;
+  bool _limiterEnabled = true;
+  double _limiterThreshold = -1.0;
+  final double _limiterRatio = 4.0;
+  bool _reverbEnabled = false;
+  double _reverbRoom = 45.0;
+  double _reverbDamping = 40.0;
+  double _reverbMix = 22.0;
+  bool _monoEnabled = false;
+
+  double _volumePercent = 75.0;
+  bool _globalDsp = false;
+  bool _callRingBoost = false;
+  bool _launcherIconVisible = true;
+
+  bool _visEnabled = true;
+  late List<Map<String, dynamic>> _visPresets = kPortedMilkPresets
+      .asMap()
+      .entries
+      .map((e) => <String, dynamic>{
+            'name': e.value.name,
+            'packName': e.value.style.label,
+            'builtinIndex': e.key,
+          })
+      .toList();
+  int _visIndex = 0;
+  MilkPresetConfig _visConfig = kPortedMilkPresets.first;
+
+  bool _shuffle = false;
+  int _repeatMode = 0; // 0: Off, 1: Repeat All, 2: Repeat Cat, 3: Repeat Song
+  final Map<String, int> _ratings = {};
+  List<Map<String, dynamic>> _playlists = [];
+  String? _lastPlayedPath;
+  int _lastPlayedPosMs = 0;
+  bool _pausedByFocus = false;
+  String _outputDevice = 'Phone Speaker';
+  int? _sleepMinutesRemaining;
+
+  Timer? _pollTimer;
+  Timer? _sleepTimer;
+  Timer? _saveDebounce;
+  int _saveTick = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _sheetCtrl = AnimationController(vsync: this, value: 0.0);
+    Future.delayed(const Duration(milliseconds: 1250), () {
+      if (mounted) {
+        setState(() {
+          _showIntro = false;
+          if (!_firstGuideShown) _showFirstGuide = true;
+        });
+      }
+    });
+    _loadSavedState().then((_) {
+      _applyAllDsp();
+      _engine.setTempo(_tempo);
+      _engine.setCrossfadeMs(_crossfadeMs);
+      _channel.invokeMethod('setKeepScreenOn', {'enable': _keepScreenOn});
+      _scanLibrary();
+    });
+    _refreshSystemAudio();
+    _loadVisPacks();
+    _loadLauncherIconState();
+    _loadUserPresets();
+    _loadPlaylists();
+
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onMediaAction') {
+        switch (call.arguments) {
+          case 'play_pause':
+            _togglePlayPause();
+          case 'next':
+            _playNext();
+          case 'prev':
+            _playPrev();
+        }
+      } else if (call.method == 'onAudioEvent') {
+        switch (call.arguments) {
+          case 'becoming_noisy':
+            if (_telemetry.isPlaying) {
+              _engine.pause();
+              if (_queueIndex >= 0 && _queueIndex < _queue.length) _updateNotification(_queue[_queueIndex], false);
+            }
+          case 'focus_loss':
+            if (_telemetry.isPlaying) {
+              _pausedByFocus = true;
+              _engine.pause();
+              if (_queueIndex >= 0 && _queueIndex < _queue.length) _updateNotification(_queue[_queueIndex], false);
+            }
+          case 'focus_gain':
+            if (_pausedByFocus) {
+              _pausedByFocus = false;
+              _engine.resume();
+              if (_queueIndex >= 0 && _queueIndex < _queue.length) _updateNotification(_queue[_queueIndex], true);
+            }
+          case 'headset_connected':
+            if (_resumeOnHeadset && !_telemetry.isPlaying && _queueIndex >= 0) {
+              _engine.resume();
+              _updateNotification(_queue[_queueIndex], true);
+            }
+          case 'bluetooth_connected':
+            if (_resumeOnBluetooth && !_telemetry.isPlaying && _queueIndex >= 0) {
+              _engine.resume();
+              _updateNotification(_queue[_queueIndex], true);
+            }
+        }
+      }
+    });
+
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (!mounted) return;
+      _telemetry.poll(
+        _visEnabled && _sheetCtrl.value > 0.35,
+        spinPhase: _visEnabled && _visMode == VisMode.withAlbumArt,
+      );
+      if (_telemetry.gaplessAdvanced && _queue.isNotEmpty) {
+        _telemetry.gaplessAdvanced = false;
+        final nextIdx = (_queueIndex + 1 < _queue.length) ? _queueIndex + 1 : (_repeatMode == 1 ? 0 : -1);
+        if (nextIdx >= 0) {
+          _onGaplessTrackChanged(nextIdx);
+        }
+      } else if (_telemetry.trackEnded && _queue.isNotEmpty) {
+        _playNext();
+      }
+      if (_telemetry.isPlaying && ++_saveTick >= 80) {
+        _saveTick = 0;
+        _saveStateNow();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _saveStateNow();
+    }
+  }
+
+  Future<void> _loadSavedState() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('loadSettingsJson');
+      if (raw == null || raw.isEmpty) return;
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      if (!mounted) return;
+      setState(() {
+        _master = m['master'] as bool? ?? _master;
+        _presetName = m['presetName'] as String? ?? _presetName;
+        _preamp = (m['preamp'] as num?)?.toDouble() ?? _preamp;
+        final b = m['bands'] as List<dynamic>?;
+        if (b != null && b.length == 10) {
+          for (int i = 0; i < 10; i++) {
+            _bands[i] = (b[i] as num).toDouble();
+          }
+        }
+        _toneEnabled = m['toneEnabled'] as bool? ?? _toneEnabled;
+        _bass = (m['bass'] as num?)?.toDouble() ?? _bass;
+        _treble = (m['treble'] as num?)?.toDouble() ?? _treble;
+        _balance = (m['balance'] as num?)?.toDouble() ?? _balance;
+        _soundstageEnabled = m['soundstageEnabled'] as bool? ?? _soundstageEnabled;
+        _stereoWidth = (m['stereoWidth'] as num?)?.toDouble() ?? _stereoWidth;
+        _limiterEnabled = m['limiterEnabled'] as bool? ?? _limiterEnabled;
+        _limiterThreshold = (m['limiterThreshold'] as num?)?.toDouble() ?? _limiterThreshold;
+        _reverbEnabled = m['reverbEnabled'] as bool? ?? _reverbEnabled;
+        _reverbRoom = (m['reverbRoom'] as num?)?.toDouble() ?? _reverbRoom;
+        _reverbDamping = (m['reverbDamping'] as num?)?.toDouble() ?? _reverbDamping;
+        _reverbMix = (m['reverbMix'] as num?)?.toDouble() ?? _reverbMix;
+        _monoEnabled = m['monoEnabled'] as bool? ?? _monoEnabled;
+        _tempo = (m['tempo'] as num?)?.toDouble() ?? _tempo;
+        _dynamicColors = m['dynamicColors'] as bool? ?? _dynamicColors;
+        _colorfulKnobs = m['colorfulKnobs'] as bool? ?? _colorfulKnobs;
+        _openPlayerOnTap = m['openPlayerOnTap'] as bool? ?? _openPlayerOnTap;
+        _albumCornerRadius = (m['albumCornerRadius'] as num?)?.toDouble() ?? _albumCornerRadius;
+        _visEnabled = m['visEnabled'] as bool? ?? _visEnabled;
+        _visOpacity = (m['visOpacity'] as num?)?.toDouble() ?? _visOpacity;
+        _gaplessPlayback = m['gaplessPlayback'] as bool? ?? _gaplessPlayback;
+        _resumeOnHeadset = m['resumeOnHeadset'] as bool? ?? _resumeOnHeadset;
+        _resumeOnBluetooth = m['resumeOnBluetooth'] as bool? ?? _resumeOnBluetooth;
+        _strictMediaKeys = m['strictMediaKeys'] as bool? ?? _strictMediaKeys;
+        _keepScreenOn = m['keepScreenOn'] as bool? ?? _keepScreenOn;
+        _restorePosition = m['restorePosition'] as bool? ?? _restorePosition;
+        _crossfadeMs = (m['crossfadeMs'] as num?)?.toInt() ?? _crossfadeMs;
+        _globalDsp = m['globalDsp'] as bool? ?? _globalDsp;
+        _callRingBoost = m['callRingBoost'] as bool? ?? _callRingBoost;
+        _shuffle = m['shuffle'] as bool? ?? _shuffle;
+        _repeatMode = (m['repeatMode'] as num?)?.toInt() ?? _repeatMode;
+        _lastPlayedPath = m['lastPath'] as String?;
+        _lastPlayedPosMs = (m['lastPosMs'] as num?)?.toInt() ?? 0;
+        final sbIdx = (m['seekbarStyle'] as num?)?.toInt();
+        if (sbIdx != null && sbIdx >= 0 && sbIdx < SeekbarStyle.values.length) {
+          _seekbarStyle = SeekbarStyle.values[sbIdx];
+        }
+        final artIdx = (m['albumArtStyle'] as num?)?.toInt();
+        if (artIdx != null && artIdx >= 0 && artIdx < AlbumArtStyle.values.length) {
+          _albumArtStyle = AlbumArtStyle.values[artIdx];
+        }
+        final visIdx = (m['visMode'] as num?)?.toInt();
+        if (visIdx != null && visIdx >= 0 && visIdx < VisMode.values.length) {
+          _visMode = VisMode.values[visIdx];
+        }
+        final vaIdx = (m['visAutoMode'] as num?)?.toInt();
+        if (vaIdx != null && vaIdx >= 0 && vaIdx < VisAutoMode.values.length) {
+          _visAutoMode = VisAutoMode.values[vaIdx];
+        }
+        _firstGuideShown = m['firstGuideShown'] as bool? ?? false;
+        final libIdx = (m['libraryViewStyle'] as num?)?.toInt();
+        if (libIdx != null && libIdx >= 0 && libIdx < LibraryViewStyle.values.length) {
+          _libraryViewStyle = LibraryViewStyle.values[libIdx];
+        }
+        _ignoreShortTracks = m['ignoreShortTracks'] as bool? ?? _ignoreShortTracks;
+        final excl = m['excludedFolders'] as List<dynamic>?;
+        if (excl != null) {
+          _excludedFolders
+            ..clear()
+            ..addAll(excl.cast<String>());
+        }
+        final rat = m['ratings'] as Map<String, dynamic>?;
+        if (rat != null) {
+          _ratings.clear();
+          rat.forEach((k, v) => _ratings[k] = (v as num).toInt());
+        }
+      });
+    } catch (_) {}
+  }
+
+  void _scheduleSaveState() {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(milliseconds: 350), _saveStateNow);
+  }
+
+  void _saveStateNow() {
+    final curPath = _engine.currentFilePath ??
+        ((_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex]['path'] as String? : _lastPlayedPath);
+    final payload = jsonEncode({
+        'master': _master,
+        'presetName': _presetName,
+        'preamp': _preamp,
+        'bands': _bands,
+        'toneEnabled': _toneEnabled,
+        'bass': _bass,
+        'treble': _treble,
+        'balance': _balance,
+        'soundstageEnabled': _soundstageEnabled,
+        'stereoWidth': _stereoWidth,
+        'limiterEnabled': _limiterEnabled,
+        'limiterThreshold': _limiterThreshold,
+        'reverbEnabled': _reverbEnabled,
+        'reverbRoom': _reverbRoom,
+        'reverbDamping': _reverbDamping,
+        'reverbMix': _reverbMix,
+        'monoEnabled': _monoEnabled,
+        'tempo': _tempo,
+        'dynamicColors': _dynamicColors,
+        'colorfulKnobs': _colorfulKnobs,
+        'openPlayerOnTap': _openPlayerOnTap,
+        'albumCornerRadius': _albumCornerRadius,
+        'visEnabled': _visEnabled,
+        'visOpacity': _visOpacity,
+        'gaplessPlayback': _gaplessPlayback,
+        'resumeOnHeadset': _resumeOnHeadset,
+        'resumeOnBluetooth': _resumeOnBluetooth,
+        'strictMediaKeys': _strictMediaKeys,
+        'keepScreenOn': _keepScreenOn,
+        'restorePosition': _restorePosition,
+        'crossfadeMs': _crossfadeMs,
+        'globalDsp': _globalDsp,
+        'callRingBoost': _callRingBoost,
+        'shuffle': _shuffle,
+        'repeatMode': _repeatMode,
+        'lastPath': curPath,
+        'lastPosMs': _telemetry.positionMs,
+        'seekbarStyle': _seekbarStyle.index,
+        'albumArtStyle': _albumArtStyle.index,
+        'visMode': _visMode.index,
+        'visAutoMode': _visAutoMode.index,
+        'firstGuideShown': _firstGuideShown,
+        'libraryViewStyle': _libraryViewStyle.index,
+        'ignoreShortTracks': _ignoreShortTracks,
+        'excludedFolders': _excludedFolders.toList(),
+        'ratings': _ratings,
+      });
+      _channel.invokeMethod('saveSettingsJson', {'json': payload});
+  }
+
+  Future<void> _loadPlaylists() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('loadPlaylistsJson');
+      if (raw != null && mounted) {
+        final list = jsonDecode(raw) as List<dynamic>;
+        setState(() => _playlists = list.map((e) => Map<String, dynamic>.from(e as Map)).toList());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _savePlaylists() async {
+    await _channel.invokeMethod('savePlaylistsJson', {'json': jsonEncode(_playlists)});
+  }
+
+  void _createPlaylistDialog([String? initialTrackPath]) {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A22),
+        title: const Text('New Playlist'),
+        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'Playlist name')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final name = ctrl.text.trim();
+              if (name.isEmpty) return;
+              setState(() {
+                _playlists.add({
+                  'name': name,
+                  'paths': initialTrackPath != null ? [initialTrackPath] : <String>[],
+                });
+              });
+              _savePlaylists();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _addToPlaylistDialog(Map<String, dynamic> track) {
+    final path = track['path'] as String?;
+    if (path == null) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_rounded),
+              title: const Text('Create New Playlist'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _createPlaylistDialog(path);
+              },
+            ),
+            ..._playlists.map((pl) {
+              return ListTile(
+                leading: const Icon(Icons.queue_music_rounded),
+                title: Text(pl['name'] as String? ?? 'Playlist'),
+                onTap: () {
+                  setState(() {
+                    final paths = List<String>.from(pl['paths'] as List<dynamic>? ?? []);
+                    if (!paths.contains(path)) paths.add(path);
+                    pl['paths'] = paths;
+                  });
+                  _savePlaylists();
+                  Navigator.pop(ctx);
+                },
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _saveDebounce?.cancel();
+    _pollTimer?.cancel();
+    _sleepTimer?.cancel();
+    _sheetCtrl.dispose();
+    _pageCtrl.dispose();
+    _telemetry.dispose();
+    super.dispose();
+  }
+
+  void _animateSheet(double target, {double velocity = 0.0}) {
+    final sim = SpringSimulation(
+      const SpringDescription(mass: 1.0, stiffness: 290.0, damping: 30.0),
+      _sheetCtrl.value,
+      target,
+      velocity,
+    );
+    _sheetCtrl.animateWith(sim);
+  }
+
+  void _applyAllDsp() {
+    _engine.setMasterEnabled(_master);
+    _engine.setPreamp(_preamp);
+    for (int i = 0; i < 10; i++) {
+      _engine.setEqBand(i, _bands[i]);
+    }
+    _engine.setTone(_bass, _treble, _balance, _toneEnabled);
+    _engine.setSoundstage(_stereoWidth, _soundstageEnabled);
+    _engine.setLimiter(_limiterThreshold, _limiterRatio, _limiterEnabled);
+    _engine.setReverb(_reverbRoom, _reverbDamping, _reverbMix, _reverbEnabled);
+    _engine.setMono(_monoEnabled);
+    _syncGlobalDsp();
+  }
+
+  Future<void> _syncGlobalDsp() async {
+    _scheduleSaveState();
+    try {
+      await _channel.invokeMethod('applyGlobalDsp', {
+        'enabled': _globalDsp && _master,
+        'bands': _bands,
+        'bassStrength': ((_bass - 50.0) * 16.0).clamp(0.0, 1000.0).toInt(),
+        'virtualizerStrength': _soundstageEnabled ? _stereoWidth.toInt() : 0,
+        'loudnessMb': (_preamp * 60.0).clamp(0.0, 1000.0).toInt(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _loadLauncherIconState() async {
+    try {
+      final v = await _channel.invokeMethod<bool>('isLauncherIconVisible');
+      if (v != null && mounted) setState(() => _launcherIconVisible = v);
+    } catch (_) {}
+  }
+
+  Future<void> _loadVisPacks() async {
+    try {
+      final list = await _channel.invokeMethod<List<dynamic>>('listVisPresets');
+      if (list != null && list.isNotEmpty && mounted) {
+        final builtins = kPortedMilkPresets
+            .asMap()
+            .entries
+            .map((e) => <String, dynamic>{
+                  'name': e.value.name,
+                  'packName': e.value.style.label,
+                  'builtinIndex': e.key,
+                })
+            .toList();
+        setState(() {
+          _visPresets = [
+            ...builtins,
+            ...list.map((e) => Map<String, dynamic>.from(e as Map)),
+          ];
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _selectVisPreset(int index) async {
+    if (index < 0 || index >= _visPresets.length) return;
+    final p = _visPresets[index];
+    final builtinIdx = p['builtinIndex'] as int?;
+    if (builtinIdx != null && builtinIdx >= 0 && builtinIdx < kPortedMilkPresets.length) {
+      setState(() {
+        _visIndex = index;
+        _visConfig = kPortedMilkPresets[builtinIdx];
+      });
+      return;
+    }
+    try {
+      final parsed = await _channel.invokeMethod<Map<dynamic, dynamic>>('loadVisPreset', {
+        'package': p['package'],
+        'file': p['file'],
+      });
+      if (parsed != null && mounted) {
+        setState(() {
+          _visIndex = index;
+          _visConfig = MilkPresetConfig.fromMap(parsed);
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _cycleVisualizer() {
+    if (_visPresets.isEmpty) {
+      setState(() => _visEnabled = !_visEnabled);
+      return;
+    }
+    if (!_visEnabled) setState(() => _visEnabled = true);
+    _selectVisPreset((_visIndex + 1) % _visPresets.length);
+  }
+
+  Future<void> _refreshSystemAudio() async {
+    try {
+      final info = await _channel.invokeMethod<Map<dynamic, dynamic>>('getAudioSystemInfo');
+      if (info != null && mounted) {
+        setState(() {
+          _outputDevice = info['output'] as String? ?? 'Phone Speaker';
+          _volumePercent = (info['volumePercent'] as num?)?.toDouble() ?? 75.0;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _scanLibrary() async {
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>('scanAudioTracks');
+      if (res != null && mounted) {
+        final list = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        setState(() {
+          _library = list;
+          if (_queue.isEmpty) _queue = list;
+        });
+        final livePath = _engine.currentFilePath;
+        if (livePath != null && livePath.isNotEmpty) {
+          final liveIdx = list.indexWhere((t) => t['path'] == livePath);
+          if (liveIdx >= 0) {
+            await _attachToLiveTrack(list, liveIdx);
+            return;
+          }
+        }
+        if (_restorePosition && _queueIndex < 0 && _lastPlayedPath != null) {
+          final idx = list.indexWhere((t) => t['path'] == _lastPlayedPath);
+          if (idx >= 0) {
+            await _playQueueIndex(list, idx, autoPlay: false, seekMs: _lastPlayedPosMs);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _attachToLiveTrack(List<Map<String, dynamic>> queue, int index) async {
+    if (queue.isEmpty || index < 0 || index >= queue.length) return;
+    final t = queue[index];
+    final path = t['path'] as String;
+    final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
+    _engine.setNextFile((_gaplessPlayback && nextIdx >= 0) ? queue[nextIdx]['path'] as String : null);
+    final cachedArt = AlbumArtCache.instance.getCached(path);
+    setState(() {
+      _queue = queue;
+      _queueIndex = index;
+      _albumArt = cachedArt;
+    });
+    widget.onArtChanged(cachedArt, _dynamicColors);
+    _updateNotification(t, _engine.isPlaying);
+    compute(_computeWaveInIsolate, path).then((bars) {
+      if (mounted && _queueIndex == index) {
+        setState(() => _waveformBars = bars);
+      }
+    });
+    if (cachedArt == null) {
+      AlbumArtCache.instance.load(path).then((art) {
+        if (mounted && _queueIndex == index) {
+          setState(() => _albumArt = art);
+          widget.onArtChanged(art, _dynamicColors);
+        }
+      });
+    }
+  }
+
+  void _applyVisAutoAdvance(int trackDelta) {
+    if (!_visEnabled || _visPresets.isEmpty || _visAutoMode == VisAutoMode.off) return;
+    int next = _visIndex;
+    switch (_visAutoMode) {
+      case VisAutoMode.off:
+        return;
+      case VisAutoMode.random:
+        if (_visPresets.length > 1) {
+          final rng = math.Random();
+          do {
+            next = rng.nextInt(_visPresets.length);
+          } while (next == _visIndex);
+        }
+      case VisAutoMode.linear:
+        next = (_visIndex + 1) % _visPresets.length;
+      case VisAutoMode.followMusic:
+        next = (_visIndex + (trackDelta >= 0 ? 1 : -1)) % _visPresets.length;
+        if (next < 0) next += _visPresets.length;
+    }
+    _selectVisPreset(next);
+  }
+
+  Future<void> _playQueueIndex(List<Map<String, dynamic>> queue, int index, {bool autoPlay = true, int seekMs = 0, bool expandPlayer = false}) async {
+    if (queue.isEmpty || index < 0 || index >= queue.length) return;
+    final delta = (_queueIndex >= 0 && index < _queueIndex) ? -1 : 1;
+    if (autoPlay && _queueIndex >= 0 && (queue != _queue || index != _queueIndex)) {
+      _applyVisAutoAdvance(delta);
+    }
+    final t = queue[index];
+    final path = t['path'] as String;
+    if (autoPlay) _channel.invokeMethod('requestAudioFocus');
+    _engine.playFile(path);
+    if (seekMs > 0) _engine.seekMs(seekMs);
+    if (!autoPlay) _engine.pause();
+    final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
+    _engine.setNextFile((_gaplessPlayback && nextIdx >= 0) ? queue[nextIdx]['path'] as String : null);
+    _scheduleSaveState();
+    _autoFetchLyrics(t);
+
+    final cachedArt = AlbumArtCache.instance.getCached(path);
+    setState(() {
+      _queue = queue;
+      _queueIndex = index;
+      _albumArt = cachedArt;
+    });
+    if (_openPlayerOnTap || expandPlayer) {
+      _animateSheet(1.0);
+    }
+    widget.onArtChanged(cachedArt, _dynamicColors);
+    _updateNotification(t, autoPlay);
+
+    compute(_computeWaveInIsolate, path).then((bars) {
+      if (mounted && _queueIndex == index) {
+        setState(() => _waveformBars = bars);
+      }
+    });
+
+    if (cachedArt == null) {
+      AlbumArtCache.instance.load(path).then((art) {
+        if (mounted && _queueIndex == index) {
+          setState(() => _albumArt = art);
+          widget.onArtChanged(art, _dynamicColors);
+        }
+      });
+    }
+  }
+
+  Future<void> _updateNotification(Map<String, dynamic> t, bool playing) async {
+    try {
+      await _channel.invokeMethod('startMediaService', {
+        'title': t['title'] ?? 'Melopii',
+        'artist': t['artist'] ?? 'Nholm Audio Engine',
+        'playing': playing,
+        'path': t['path'],
+      });
+    } catch (_) {}
+  }
+
+  void _togglePlayPause() {
+    if (_queueIndex < 0 && _queue.isNotEmpty) {
+      _playQueueIndex(_queue, 0);
+      return;
+    }
+    final nextPlaying = !_telemetry.isPlaying;
+    if (_telemetry.isPlaying) {
+      _engine.pause();
+    } else {
+      _channel.invokeMethod('requestAudioFocus');
+      _engine.resume();
+    }
+    if (_queueIndex >= 0 && _queueIndex < _queue.length) {
+      _updateNotification(_queue[_queueIndex], nextPlaying);
+    }
+  }
+
+  void _playNext() {
+    if (_queue.isEmpty) return;
+    if (_repeatMode == 3 && _queueIndex >= 0) {
+      _playQueueIndex(_queue, _queueIndex);
+      return;
+    }
+    int next = _shuffle ? math.Random().nextInt(_queue.length) : _queueIndex + 1;
+    if (next >= _queue.length) {
+      if (_repeatMode == 1 || _repeatMode == 2) {
+        next = 0;
+      } else {
+        _engine.stop();
+        return;
+      }
+    }
+    _playQueueIndex(_queue, next);
+  }
+
+  void _playPrev() {
+    if (_queue.isEmpty) return;
+    if (_telemetry.positionMs > 3000) {
+      _engine.seekMs(0);
+      return;
+    }
+    final prev = (_queueIndex - 1) < 0 ? _queue.length - 1 : _queueIndex - 1;
+    _playQueueIndex(_queue, prev);
+  }
+
+  void _switchTab(int idx) {
+    setState(() => _tab = idx);
+    _pageCtrl.animateToPage(
+      idx,
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _openAudioInfoSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Audio Signal Path', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 14),
+            _infoRow('Decoder', 'Symphonia Multi-Format'),
+            _infoRow('Sample Rate', '${(_telemetry.sampleRate / 1000).toStringAsFixed(1)} kHz'),
+            _infoRow('Channels', '${_engine.channels} ch (${_monoEnabled ? "Mono" : "Stereo"})'),
+            _infoRow('Source Bit Depth', '${_engine.bitsPerSample}-bit -> 32-bit Float DSP'),
+            _infoRow('Output Engine', 'Oboe AAudio Low-Latency'),
+            _infoRow('Active Route', _outputDevice),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _infoRow(String k, String v) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(k, style: const TextStyle(color: SwTheme.textSecondary, fontSize: 13)),
+            Text(v, style: const TextStyle(color: SwTheme.textPrimary, fontWeight: FontWeight.w600, fontSize: 13)),
+          ],
+        ),
+      );
+
+  void _openSleepTimer() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Sleep Timer', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              children: [0, 15, 30, 45, 60].map((m) {
+                return ActionChip(
+                  label: Text(m == 0 ? 'Off' : '$m min'),
+                  onPressed: () {
+                    _sleepTimer?.cancel();
+                    if (m == 0) {
+                      setState(() => _sleepMinutesRemaining = null);
+                    } else {
+                      setState(() => _sleepMinutesRemaining = m);
+                      _sleepTimer = Timer.periodic(const Duration(minutes: 1), (t) {
+                        if (!mounted) {
+                          t.cancel();
+                          return;
+                        }
+                        final left = (_sleepMinutesRemaining ?? 1) - 1;
+                        if (left <= 0) {
+                          t.cancel();
+                          _engine.pause();
+                          setState(() => _sleepMinutesRemaining = null);
+                        } else {
+                          setState(() => _sleepMinutesRemaining = left);
+                        }
+                      });
+                    }
+                    Navigator.pop(ctx);
+                  },
+                );
+              }).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAutoEqSheet() async {
+    List<Map<String, dynamic>> results = [];
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>('searchAutoEq', {'query': ''});
+      if (res != null) results = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } catch (_) {}
+
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.72,
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              children: [
+                const Text('AutoEQ Headphone Profiles', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+                GlassSurface(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                  radius: 16,
+                  child: TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'Search headphones (Sony, AirPods, Moondrop...)',
+                      border: InputBorder.none,
+                      icon: Icon(Icons.search_rounded, size: 18),
+                    ),
+                    onChanged: (q) async {
+                      final res = await _channel.invokeMethod<List<dynamic>>('searchAutoEq', {'query': q});
+                      if (res != null) {
+                        setSheetState(() {
+                          results = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+                        });
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: results.length,
+                    itemBuilder: (_, i) {
+                      final r = results[i];
+                      return ListTile(
+                        title: Text(r['name'] as String? ?? ''),
+                        subtitle: Text(r['meta'] as String? ?? '', style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
+                        onTap: () async {
+                          final gains = await _channel.invokeMethod<List<dynamic>>('decodeAutoEq', {'id': r['id']});
+                          if (gains != null && gains.length == 10 && mounted) {
+                            setState(() {
+                              _presetName = r['name'] as String? ?? 'AutoEQ';
+                              for (int b = 0; b < 10; b++) {
+                                _bands[b] = (gains[b] as num).toDouble();
+                                _engine.setEqBand(b, _bands[b]);
+                              }
+                            });
+                            _syncGlobalDsp();
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadUserPresets() async {
+    try {
+      final list = await _channel.invokeMethod<List<dynamic>>('loadUserPresets');
+      if (list != null && mounted) {
+        setState(() {
+          _userPresets = list.map<EqPreset>((e) {
+            final m = Map<String, dynamic>.from(e as Map);
+            final bands = (m['bands'] as List<dynamic>).map((v) => (v as num).toDouble()).toList();
+            return EqPreset(
+              m['name'] as String? ?? 'Custom',
+              bands,
+            );
+          }).toList();
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _openSavePresetDialog() {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A22),
+        title: const Text('Save EQ Preset'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Preset name'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final name = ctrl.text.trim();
+              if (name.isEmpty) return;
+              await _channel.invokeMethod('saveUserPreset', {
+                'name': name,
+                'preamp': _preamp,
+                'bands': List<double>.of(_bands),
+              });
+              setState(() => _presetName = name);
+              await _loadUserPresets();
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteUserPreset(String name) async {
+    await _channel.invokeMethod('deleteUserPreset', {'name': name});
+    await _loadUserPresets();
+  }
+
+  void _openTempoSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Playback Tempo', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  Text('${_tempo.toStringAsFixed(2)}x', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Slider(
+                min: 0.5,
+                max: 2.0,
+                divisions: 30,
+                value: _tempo,
+                activeColor: Theme.of(context).colorScheme.primary,
+                onChanged: (v) {
+                  setSheet(() => _tempo = v);
+                  setState(() => _tempo = v);
+                  _engine.setTempo(v);
+                },
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [0.75, 1.0, 1.25, 1.5].map((r) {
+                  return TextButton(
+                    onPressed: () {
+                      setSheet(() => _tempo = r);
+                      setState(() => _tempo = r);
+                      _engine.setTempo(r);
+                    },
+                    child: Text('${r}x'),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onGaplessTrackChanged(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    final t = _queue[index];
+    final path = t['path'] as String;
+    final nextIdx = (index + 1 < _queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
+    _engine.setNextFile((_gaplessPlayback && nextIdx >= 0) ? _queue[nextIdx]['path'] as String : null);
+    setState(() {
+      _queueIndex = index;
+      _albumArt = AlbumArtCache.instance.getCached(path);
+    });
+    _updateNotification(t, true);
+    _scheduleSaveState();
+    try {
+      final art = await AlbumArtCache.instance.load(path);
+      final bars = await compute(_computeWaveInIsolate, path);
+      if (mounted && _queueIndex == index) {
+        setState(() {
+          _albumArt = art;
+          _waveformBars = bars;
+        });
+        widget.onArtChanged(art, _dynamicColors);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openLyricsSheet([Map<String, dynamic>? target]) async {
+    final track = target ?? ((_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex] : null);
+    if (track == null || !mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      isScrollControlled: true,
+      builder: (_) => LyricsSheet(
+        track: track,
+        telemetry: _telemetry,
+        onSeek: (ms) => _engine.seekMs(ms),
+      ),
+    );
+  }
+
+  void _openTrackMenu(Map<String, dynamic> track) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.playlist_play_rounded),
+              title: const Text('Play Next'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _handleTrackAction(track, 'play_next');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.queue_music_rounded),
+              title: const Text('Add to Queue'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _handleTrackAction(track, 'add_queue');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.playlist_add_rounded),
+              title: const Text('Add to Playlist'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _addToPlaylistDialog(track);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.lyrics_outlined),
+              title: const Text('View Lyrics'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openLyricsSheet(track);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.info_outline_rounded),
+              title: const Text('Track & Audio Info'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openAudioInfoSheet();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _handleTrackAction(Map<String, dynamic> track, String action) {
+    switch (action) {
+      case 'play_next':
+        setState(() {
+          if (_queue.isEmpty) {
+            _queue = [track];
+            _playQueueIndex(_queue, 0);
+          } else {
+            final insertAt = (_queueIndex + 1).clamp(0, _queue.length);
+            _queue.insert(insertAt, track);
+          }
+        });
+      case 'add_queue':
+        setState(() {
+          if (_queue.isEmpty) {
+            _queue = [track];
+            _playQueueIndex(_queue, 0);
+          } else {
+            _queue.add(track);
+          }
+        });
+      case 'add_playlist':
+        _addToPlaylistDialog(track);
+      case 'lyrics':
+        _openLyricsSheet(track);
+      case 'toggle_rating':
+        final rp = track['path'] as String?;
+        if (rp != null) {
+          setState(() => _ratings[rp] = (_ratings[rp] ?? 0) > 0 ? 0 : 1);
+          _scheduleSaveState();
+        }
+      case 'info':
+        _openAudioInfoSheet();
+      case 'goto_album':
+        final alb = track['album'] as String? ?? '';
+        final albQueue = _library.where((e) => e['album'] == alb).toList();
+        if (albQueue.isNotEmpty) {
+          _animateSheet(0.0);
+          _switchTab(0);
+          _playQueueIndex(albQueue, 0);
+        }
+      case 'goto_artist':
+        final art = track['artist'] as String? ?? '';
+        final artQueue = _library.where((e) => e['artist'] == art).toList();
+        if (artQueue.isNotEmpty) {
+          _animateSheet(0.0);
+          _switchTab(0);
+          _playQueueIndex(artQueue, 0);
+        }
+      case 'goto_folder':
+        final folder = track['folder'] as String?;
+        if (folder != null && folder.isNotEmpty) {
+          _animateSheet(0.0);
+          _switchTab(0);
+          _libraryKey.currentState?.openFolder(folder);
+        }
+      case 'reload_art':
+        final p = track['path'] as String?;
+        if (p != null) {
+          AlbumArtCache.instance.load(p).then((art) {
+            if (mounted && art != null) {
+              setState(() => _albumArt = art);
+              widget.onArtChanged(art, _dynamicColors);
+            }
+          });
+        }
+    }
+  }
+
+  Future<void> _autoFetchLyrics(Map<String, dynamic> track) async {
+    final path = track['path'] as String?;
+    if (path == null) return;
+    try {
+      final local = await _channel.invokeMethod<String>('getLyrics', {'path': path});
+      if (local != null && local.trim().isNotEmpty) return;
+      final online = await _channel.invokeMethod<String>('fetchOnlineLyrics', {
+        'title': track['title'] ?? '',
+        'artist': track['artist'] ?? '',
+        'album': track['album'] ?? '',
+        'durationSec': ((track['durationMs'] as num?)?.toInt() ?? 0) ~/ 1000,
+      });
+      if (online != null && online.trim().isNotEmpty) {
+        await _channel.invokeMethod('saveLyricsLrc', {'path': path, 'lyrics': online});
+      }
+    } catch (_) {}
+  }
+
+  void _openVisPicker() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: SwTheme.canvas,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.65,
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            children: [
+              Text('Visualizer Presets (${_visPresets.length})', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 10),
+              Expanded(
+                child: _visPresets.isEmpty
+                    ? const Center(child: Text('No external .milk preset packs detected.\nBuilt-in Obsidian Flow active.', textAlign: TextAlign.center, style: TextStyle(color: SwTheme.textSecondary)))
+                    : ListView.builder(
+                        itemCount: _visPresets.length,
+                        itemBuilder: (_, i) {
+                          final p = _visPresets[i];
+                          return ListTile(
+                            title: Text(p['name'] as String? ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(p['packName'] as String? ?? '', style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
+                            trailing: i == _visIndex ? Icon(Icons.check_rounded, color: Theme.of(context).colorScheme.primary) : null,
+                            onTap: () {
+                              _selectVisPreset(i);
+                              Navigator.pop(ctx);
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Map<String, dynamic>> get _visibleLibrary {
+    return _library.where((t) {
+      if (_ignoreShortTracks && ((t['durationMs'] as num?)?.toInt() ?? 0) < 10000) return false;
+      final folder = t['folder'] as String? ?? '';
+      if (_excludedFolders.contains(folder)) return false;
+      return true;
+    }).toList();
+  }
+
+  List<String> get _allFolders {
+    final s = <String>{};
+    for (final t in _library) {
+      final f = t['folder'] as String? ?? '';
+      if (f.isNotEmpty) s.add(f);
+    }
+    return s.toList()..sort();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final currentTrack = (_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex] : null;
+    final bottomPad = MediaQuery.of(context).padding.bottom;
+    final miniBottom = bottomPad + 58.0;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_sheetCtrl.value >= 0.1) {
+          _libraryKey.currentState?.restorePlaybackSource();
+          _animateSheet(0.0);
+          return;
+        }
+        if (_tab != 0) {
+          _switchTab(0);
+          return;
+        }
+        if (_libraryKey.currentState?.handleBack() == true) {
+          return;
+        }
+        SystemNavigator.pop();
+      },
+      child: Scaffold(
+        extendBody: true,
+        body: Stack(
+          children: [
+            // 1. 3-Page Smooth View (Playlist, Equalizer, Settings)
+            Container(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.4),
+                  radius: 1.15,
+                  colors: [cs.primary.withValues(alpha: 0.12), SwTheme.canvas],
+                ),
+              ),
+              child: PageView(
+                controller: _pageCtrl,
+                physics: const BouncingScrollPhysics(),
+                onPageChanged: (i) => setState(() => _tab = i),
+                children: [
+                  LibraryTab(
+                    key: _libraryKey,
+                    tracks: _visibleLibrary,
+                    queue: _queue,
+                    playlists: _playlists,
+                    ratings: _ratings,
+                    currentPath: currentTrack?['path'] as String?,
+                    telemetry: _telemetry,
+                    discMode: (_visEnabled && _visMode == VisMode.withAlbumArt) || _albumArtStyle == AlbumArtStyle.vinyl,
+                    viewStyle: _libraryViewStyle,
+                    onRescan: _scanLibrary,
+                    onViewStyleChanged: (s) {
+                      setState(() => _libraryViewStyle = s);
+                      _scheduleSaveState();
+                    },
+                    onPlayQueue: (q, idx) => _playQueueIndex(q, idx, expandPlayer: true),
+                    onTrackAction: _handleTrackAction,
+                    onCreatePlaylist: () => _createPlaylistDialog(),
+                    onDeletePlaylist: (name) {
+                      setState(() => _playlists.removeWhere((p) => p['name'] == name));
+                      _savePlaylists();
+                    },
+                  ),
+                  EqTab(
+                    telemetry: _telemetry,
+                    masterEnabled: _master,
+                    presetName: _presetName,
+                    preamp: _preamp,
+                    bands: _bands,
+                    toneEnabled: _toneEnabled,
+                    bass: _bass,
+                    treble: _treble,
+                    balance: _balance,
+                    soundstageEnabled: _soundstageEnabled,
+                    stereoWidth: _stereoWidth,
+                    limiterEnabled: _limiterEnabled,
+                    limiterThreshold: _limiterThreshold,
+                    reverbEnabled: _reverbEnabled,
+                    reverbRoom: _reverbRoom,
+                    reverbDamping: _reverbDamping,
+                    reverbMix: _reverbMix,
+                    volumePercent: _volumePercent,
+                    tempo: _tempo,
+                    monoEnabled: _monoEnabled,
+                    globalDsp: _globalDsp,
+                    userPresets: _userPresets,
+                    colorfulKnobs: _colorfulKnobs,
+                    onTempoChanged: (v) {
+                      setState(() => _tempo = v);
+                      _engine.setTempo(v);
+                      _scheduleSaveState();
+                    },
+                    onMonoChanged: (v) {
+                      setState(() => _monoEnabled = v);
+                      _engine.setMono(v);
+                      _scheduleSaveState();
+                    },
+                    onGlobalDspChanged: (v) {
+                      setState(() => _globalDsp = v);
+                      _syncGlobalDsp();
+                    },
+                    onMasterChanged: (v) {
+                      setState(() => _master = v);
+                      _engine.setMasterEnabled(v);
+                      _syncGlobalDsp();
+                    },
+                    onSavePreset: _openSavePresetDialog,
+                    onDeleteUserPreset: _deleteUserPreset,
+                    onPresetSelected: (p) {
+                      setState(() {
+                        _presetName = p.name;
+                        for (int i = 0; i < 10; i++) {
+                          _bands[i] = p.gains[i];
+                          _engine.setEqBand(i, p.gains[i]);
+                        }
+                      });
+                      _syncGlobalDsp();
+                    },
+                    onPreampChanged: (v) {
+                      setState(() => _preamp = v);
+                      _engine.setPreamp(v);
+                      _syncGlobalDsp();
+                    },
+                    onBandChanged: (i, v) {
+                      setState(() {
+                        _presetName = 'Custom';
+                        _bands[i] = v;
+                      });
+                      _engine.setEqBand(i, v);
+                      _syncGlobalDsp();
+                    },
+                    onToneEnabledChanged: (v) {
+                      setState(() => _toneEnabled = v);
+                      _engine.setTone(_bass, _treble, _balance, v);
+                    },
+                    onBassChanged: (v) {
+                      setState(() => _bass = v);
+                      _engine.setTone(v, _treble, _balance, _toneEnabled);
+                      _syncGlobalDsp();
+                    },
+                    onTrebleChanged: (v) {
+                      setState(() => _treble = v);
+                      _engine.setTone(_bass, v, _balance, _toneEnabled);
+                    },
+                    onBalanceChanged: (v) {
+                      setState(() => _balance = v);
+                      _engine.setTone(_bass, _treble, v, _toneEnabled);
+                    },
+                    onSoundstageEnabledChanged: (v) {
+                      setState(() => _soundstageEnabled = v);
+                      _engine.setSoundstage(_stereoWidth, v);
+                      _syncGlobalDsp();
+                    },
+                    onStereoWidthChanged: (v) {
+                      setState(() => _stereoWidth = v);
+                      _engine.setSoundstage(v, _soundstageEnabled);
+                      _syncGlobalDsp();
+                    },
+                    onLimiterEnabledChanged: (v) {
+                      setState(() => _limiterEnabled = v);
+                      _engine.setLimiter(_limiterThreshold, _limiterRatio, v);
+                    },
+                    onLimiterThresholdChanged: (v) {
+                      setState(() => _limiterThreshold = v);
+                      _engine.setLimiter(v, _limiterRatio, _limiterEnabled);
+                    },
+                    onReverbEnabledChanged: (v) {
+                      setState(() => _reverbEnabled = v);
+                      _engine.setReverb(_reverbRoom, _reverbDamping, _reverbMix, v);
+                    },
+                    onReverbRoomChanged: (v) {
+                      setState(() => _reverbRoom = v);
+                      _engine.setReverb(v, _reverbDamping, _reverbMix, _reverbEnabled);
+                    },
+                    onReverbDampingChanged: (v) {
+                      setState(() => _reverbDamping = v);
+                      _engine.setReverb(_reverbRoom, v, _reverbMix, _reverbEnabled);
+                    },
+                    onReverbMixChanged: (v) {
+                      setState(() => _reverbMix = v);
+                      _engine.setReverb(_reverbRoom, _reverbDamping, v, _reverbEnabled);
+                    },
+                    onVolumeChanged: (v) {
+                      setState(() => _volumePercent = v);
+                      _channel.invokeMethod('setMusicVolume', {'percent': v});
+                    },
+                    onOpenAutoEq: _openAutoEqSheet,
+                  ),
+                  SettingsTab(
+                    globalDsp: _globalDsp,
+                    callRingBoost: _callRingBoost,
+                    visEnabled: _visEnabled,
+                    visOpacity: _visOpacity,
+                    launcherIconVisible: _launcherIconVisible,
+                    dynamicColors: _dynamicColors,
+                    openPlayerOnTap: _openPlayerOnTap,
+                    colorfulKnobs: _colorfulKnobs,
+                    gaplessPlayback: _gaplessPlayback,
+                    resumeOnHeadset: _resumeOnHeadset,
+                    resumeOnBluetooth: _resumeOnBluetooth,
+                    strictMediaKeys: _strictMediaKeys,
+                    keepScreenOn: _keepScreenOn,
+                    restorePosition: _restorePosition,
+                    monoEnabled: _monoEnabled,
+                    crossfadeMs: _crossfadeMs,
+                    albumCornerRadius: _albumCornerRadius,
+                    seekbarStyle: _seekbarStyle,
+                    albumArtStyle: _albumArtStyle,
+                    visMode: _visMode,
+                    libraryViewStyle: _libraryViewStyle,
+                    ignoreShortTracks: _ignoreShortTracks,
+                    allFolders: _allFolders,
+                    excludedFolders: _excludedFolders,
+                    outputDevice: _outputDevice,
+                    sampleRate: _telemetry.sampleRate,
+                    activeVisName: _visConfig.name,
+                    visPresetCount: _visPresets.length,
+                    libraryCount: _library.length,
+                    sleepMinutesRemaining: _sleepMinutesRemaining,
+                    onGlobalDspChanged: (v) {
+                      setState(() => _globalDsp = v);
+                      _syncGlobalDsp();
+                    },
+                    onCallRingBoostChanged: (v) {
+                      setState(() => _callRingBoost = v);
+                      _channel.invokeMethod('setCallRingBoost', {'enable': v});
+                    },
+                    onVisEnabledChanged: (v) => setState(() => _visEnabled = v),
+                    onVisOpacityChanged: (v) => setState(() => _visOpacity = v),
+                    onLauncherIconChanged: (v) {
+                      setState(() => _launcherIconVisible = v);
+                      _channel.invokeMethod('setLauncherIconVisible', {'visible': v});
+                    },
+                    onDynamicColorsChanged: (v) {
+                      setState(() => _dynamicColors = v);
+                      widget.onArtChanged(_albumArt, v);
+                    },
+                    onOpenPlayerOnTapChanged: (v) => setState(() => _openPlayerOnTap = v),
+                    onColorfulKnobsChanged: (v) => setState(() => _colorfulKnobs = v),
+                    onGaplessChanged: (v) => setState(() => _gaplessPlayback = v),
+                    onResumeHeadsetChanged: (v) => setState(() => _resumeOnHeadset = v),
+                    onResumeBluetoothChanged: (v) => setState(() => _resumeOnBluetooth = v),
+                    onStrictMediaKeysChanged: (v) => setState(() => _strictMediaKeys = v),
+                    onKeepScreenOnChanged: (v) {
+                      setState(() => _keepScreenOn = v);
+                      _channel.invokeMethod('setKeepScreenOn', {'enable': v});
+                      _scheduleSaveState();
+                    },
+                    onRestorePositionChanged: (v) {
+                      setState(() => _restorePosition = v);
+                      _scheduleSaveState();
+                    },
+                    onMonoChanged: (v) {
+                      setState(() => _monoEnabled = v);
+                      _engine.setMono(v);
+                      _scheduleSaveState();
+                    },
+                    onCrossfadeChanged: (v) {
+                      setState(() => _crossfadeMs = v);
+                      _engine.setCrossfadeMs(v);
+                      _scheduleSaveState();
+                    },
+                    onAlbumCornerChanged: (v) => setState(() => _albumCornerRadius = v),
+                    onSeekbarStyleChanged: (s) {
+                      setState(() => _seekbarStyle = s);
+                      _scheduleSaveState();
+                    },
+                    onAlbumArtStyleChanged: (s) {
+                      setState(() => _albumArtStyle = s);
+                      _scheduleSaveState();
+                    },
+                    onVisModeChanged: (m) {
+                      setState(() => _visMode = m);
+                      _scheduleSaveState();
+                    },
+                    onLibraryViewStyleChanged: (s) {
+                      setState(() => _libraryViewStyle = s);
+                      _scheduleSaveState();
+                    },
+                    onIgnoreShortTracksChanged: (v) {
+                      setState(() => _ignoreShortTracks = v);
+                      _scheduleSaveState();
+                    },
+                    onToggleFolderExcluded: (f) {
+                      setState(() {
+                        if (_excludedFolders.contains(f)) {
+                          _excludedFolders.remove(f);
+                        } else {
+                          _excludedFolders.add(f);
+                        }
+                      });
+                      _scheduleSaveState();
+                    },
+                    onPickVisPreset: _openVisPicker,
+                    onOpenSleepTimer: _openSleepTimer,
+                    onRescanLibrary: _scanLibrary,
+                    onOpenEqTab: () => _switchTab(1),
+                    onOpenAutoEq: _openAutoEqSheet,
+                    onResetDefaults: () {
+                      setState(() {
+                        _master = true;
+                        _presetName = 'Xpider Default';
+                        _preamp = 0.0;
+                        for (int i = 0; i < 10; i++) {
+                          _bands[i] = kSoundWebsPresets.first.gains[i];
+                        }
+                        _bass = 50.0;
+                        _treble = 50.0;
+                        _balance = 0.0;
+                        _stereoWidth = 500.0;
+                        _limiterEnabled = true;
+                        _limiterThreshold = -1.0;
+                        _reverbEnabled = false;
+                        _monoEnabled = false;
+                        _tempo = 1.0;
+                        _colorfulKnobs = true;
+                        _dynamicColors = true;
+                        _albumCornerRadius = 26.0;
+                      });
+                      _applyAllDsp();
+                      _engine.setTempo(1.0);
+                      widget.onArtChanged(_albumArt, true);
+                    },
+                  ),
+                ],
+              ),
+            ),
+
+            // 2. Dais Dark Sleek Flush 3-Button Navbar (slides smoothly down as Player expands)
+            AnimatedBuilder(
+              animation: _sheetCtrl,
+              builder: (_, child) {
+                final p = _sheetCtrl.value.clamp(0.0, 1.0);
+                return Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: -(p * (58.0 + bottomPad + 16.0)),
+                  child: Opacity(
+                    opacity: (1.0 - p * 2.4).clamp(0.0, 1.0),
+                    child: IgnorePointer(ignoring: p > 0.3, child: child),
+                  ),
+                );
+              },
+              child: Container(
+                height: 58.0 + bottomPad,
+                padding: EdgeInsets.only(bottom: bottomPad),
+                decoration: BoxDecoration(
+                  color: const Color(0xF50E0E14),
+                  border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.07), width: 0.6)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _dockItem(0, Icons.library_music_rounded, 'Playlist', cs),
+                    _dockItem(1, Icons.equalizer_rounded, 'Equalizer', cs),
+                    _dockItem(2, Icons.tune_rounded, 'Settings', cs),
+                  ],
+                ),
+              ),
+            ),
+
+            // 3. Continuous 1:1 Morphing Mini-Player <-> Full Player Sheet
+            AnimatedBuilder(
+              animation: _sheetCtrl,
+              builder: (_, __) => MorphingPlayerOverlay(
+                progress: _sheetCtrl.value,
+                miniBottom: miniBottom,
+                currentTrack: currentTrack,
+                queue: _queue,
+                queueIndex: _queueIndex,
+                albumArt: _albumArt,
+                telemetry: _telemetry,
+                waveformBars: _waveformBars,
+                visPreset: _visConfig,
+                visPresets: _visPresets,
+                visIndex: _visIndex,
+                onSelectVisPreset: _selectVisPreset,
+                visAutoMode: _visAutoMode,
+                onCycleVisAutoMode: () {
+                  setState(() {
+                    _visAutoMode = VisAutoMode.values[(_visAutoMode.index + 1) % VisAutoMode.values.length];
+                  });
+                  _scheduleSaveState();
+                },
+                visEnabled: _visEnabled,
+                visOpacity: _visOpacity,
+                visMode: _visMode,
+                seekbarStyle: _seekbarStyle,
+                albumArtStyle: _albumArtStyle,
+                eqEnabled: _master,
+                shuffle: _shuffle,
+                repeatMode: _repeatMode,
+                monoEnabled: _monoEnabled,
+                tempo: _tempo,
+                rating: _ratings[currentTrack?['path']] ?? 0,
+                albumCornerRadius: _albumCornerRadius,
+                sleepMinutesRemaining: _sleepMinutesRemaining,
+                onDragUpdate: (delta) => _sheetCtrl.value = (_sheetCtrl.value + delta).clamp(0.0, 1.0),
+                onDragEnd: (vel) {
+                  if (vel > 280) {
+                    _animateSheet(1.0, velocity: 1.5);
+                  } else if (vel < -280) {
+                    _libraryKey.currentState?.restorePlaybackSource();
+                    _animateSheet(0.0, velocity: -1.5);
+                  } else {
+                    final target = _sheetCtrl.value >= 0.45 ? 1.0 : 0.0;
+                    if (target == 0.0) _libraryKey.currentState?.restorePlaybackSource();
+                    _animateSheet(target);
+                  }
+                },
+                onExpand: () => _animateSheet(1.0),
+                onCollapse: () {
+                  _libraryKey.currentState?.restorePlaybackSource();
+                  _animateSheet(0.0);
+                },
+                onPlayPause: _togglePlayPause,
+                onPrev: _playPrev,
+                onNext: _playNext,
+                onSelectQueueIndex: (idx) => _playQueueIndex(_queue, idx),
+                onToggleShuffle: () => setState(() => _shuffle = !_shuffle),
+                onToggleRepeat: () => setState(() => _repeatMode = (_repeatMode + 1) % 4),
+                onToggleMono: () {
+                  setState(() => _monoEnabled = !_monoEnabled);
+                  _engine.setMono(_monoEnabled);
+                },
+                onToggleRating: () {
+                  final path = currentTrack?['path'] as String?;
+                  if (path == null) return;
+                  setState(() => _ratings[path] = (_ratings[path] ?? 0) > 0 ? 0 : 1);
+                  _scheduleSaveState();
+                },
+                onSeek: (ms) => _engine.seekMs(ms),
+                onCycleVis: _cycleVisualizer,
+                onCycleVisMode: () {
+                  setState(() {
+                    if (!_visEnabled) {
+                      _visEnabled = true;
+                      _visMode = VisMode.overshadow;
+                    } else if (_visMode == VisMode.overshadow) {
+                      _visMode = VisMode.withAlbumArt;
+                    } else if (_visMode == VisMode.withAlbumArt) {
+                      _visMode = VisMode.fullScreen;
+                    } else {
+                      _visEnabled = false;
+                    }
+                  });
+                  _scheduleSaveState();
+                },
+                onOpenSleepTimer: _openSleepTimer,
+                onOpenTempo: _openTempoSheet,
+                onOpenAudioInfo: _openAudioInfoSheet,
+                onOpenEq: () {
+                  _animateSheet(0.0);
+                  _switchTab(1);
+                },
+                onZoomOutToFolder: () {
+                  _animateSheet(0.0);
+                  _switchTab(0);
+                  final folder = currentTrack?['folder'] as String?;
+                  if (folder != null && folder.isNotEmpty) {
+                    _libraryKey.currentState?.openFolder(folder);
+                  }
+                },
+                onTrackAction: _handleTrackAction,
+              ),
+            ),
+
+            // First-Use Poweramp-Style Interactive Coach Guide
+            if (_showFirstGuide)
+              _buildFirstUseGuide(cs),
+
+            // Cute Melopii Intro Loading Splash
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: !_showIntro,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 420),
+                  curve: Curves.easeOutCubic,
+                  opacity: _showIntro ? 1.0 : 0.0,
+                  child: Container(
+                    color: const Color(0xFF0A0A12),
+                    alignment: Alignment.center,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(begin: 0.72, end: 1.0),
+                          duration: const Duration(milliseconds: 700),
+                          curve: Curves.easeOutBack,
+                          builder: (_, s, child) => Transform.scale(scale: s, child: child),
+                          child: Container(
+                            width: 92,
+                            height: 92,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: RadialGradient(
+                                colors: [cs.primary.withValues(alpha: 0.45), cs.secondary.withValues(alpha: 0.14)],
+                              ),
+                              boxShadow: [
+                                BoxShadow(color: cs.primary.withValues(alpha: 0.35), blurRadius: 36),
+                              ],
+                            ),
+                            child: Icon(Icons.music_note_rounded, size: 46, color: cs.primary),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          'Melopii',
+                          style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700, letterSpacing: -0.5, color: cs.primary),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text('Warming up audio engine...', style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _dockItem(int index, IconData icon, String label, ColorScheme cs) {
+    final active = _tab == index;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _switchTab(index),
+      child: SizedBox(
+        width: 96,
+        height: 58,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: EdgeInsets.symmetric(horizontal: active ? 16 : 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: active ? cs.primary.withValues(alpha: 0.16) : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(icon, size: 20, color: active ? cs.primary : SwTheme.textMuted),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                color: active ? cs.primary : SwTheme.textMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFirstUseGuide(ColorScheme cs) {
+    const tips = [
+      ('Tap to Play & Morph', 'Tap any song or its cover to start playing and morph seamlessly into the Full Player.'),
+      ('Long-Press Actions', 'Long-press album art for quick actions, or long-press a song row to enter multi-select mode.'),
+      ('3-Star Visualizer & DJ Disc', 'Tap the 3-Star icon to cycle modes (1: Glow, 2: Disc, 3: Fullscreen, Off). Spin the disc with your finger like a DJ!'),
+      ('Gestures & Back Navigation', 'Swipe down anywhere on the player to minimize, swipe up on art for Lyrics, and pinch or swipe down in library to go back.'),
+    ];
+    final tip = tips[_guideStep.clamp(0, tips.length - 1)];
+    return Positioned.fill(
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.68),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            color: const Color(0xF0181822),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+            boxShadow: [
+              BoxShadow(color: cs.primary.withValues(alpha: 0.25), blurRadius: 32),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.auto_awesome_rounded, color: cs.primary, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(tip.$1, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                  ),
+                  Text('${_guideStep + 1}/${tips.length}', style: const TextStyle(fontSize: 12, color: SwTheme.textMuted)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(tip.$2, style: const TextStyle(fontSize: 13.5, height: 1.45, color: SwTheme.textSecondary)),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _showFirstGuide = false;
+                        _firstGuideShown = true;
+                      });
+                      _scheduleSaveState();
+                    },
+                    child: const Text('Skip'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () {
+                      if (_guideStep + 1 < tips.length) {
+                        setState(() => _guideStep++);
+                      } else {
+                        setState(() {
+                          _showFirstGuide = false;
+                          _firstGuideShown = true;
+                        });
+                        _scheduleSaveState();
+                      }
+                    },
+                    child: Text(_guideStep + 1 < tips.length ? 'Next' : 'Got it'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

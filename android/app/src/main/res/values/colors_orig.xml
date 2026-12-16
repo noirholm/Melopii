@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Liquid Monochrome Glass Dark Backgrounds -->
+    <color name="bg_root">#07080B</color>
+    <color name="ic_launcher_background">#0C0E17</color>
+    <color name="bg_glass_card">#13161F</color>
+    <color name="bg_glass_card_stroke">#22FFFFFF</color>
+    <color name="bg_glass_card_stroke_active">#99DC2626</color>
+    <color name="bg_glass_surface">#0DFFFFFF</color>
+    <color name="bg_glass_pill">#181D27</color>
+    <color name="bg_glass_pill_stroke">#28FFFFFF</color>
+    <color name="bg_glass_pill_active">#3B0D0D</color>
+    <color name="bg_glass_pill_active_stroke">#DC2626</color>
+
+    <!-- Text Colors -->
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#A1A1AA</color>
+    <color name="text_tertiary">#71717A</color>
+    <color name="text_accent">#EF4444</color>
+    <color name="text_active">#F87171</color>
+
+    <!-- Oxblood Red Gradient & Specular Highlights -->
+    <color name="accent_oxblood_dark">#7F1D1D</color>
+    <color name="accent_oxblood_crimson">#DC2626</color>
+    <color name="accent_oxblood_bright">#EF4444</color>
+    <color name="accent_oxblood_glow">#F87171</color>
+    <color name="indicator_active">#EF4444</color>
+    <color name="indicator_inactive">#3F3F46</color>
+    
+    <!-- Legacy Mappings for Quick Settings & Backwards Compatibility -->
+    <color name="accent_blue">#EF4444</color>
+    <color name="accent_glow">#F87171</color>
+    <color name="accent_cyan">#DC2626</color>
+
+    <!-- Visualizer & Curve Colors -->
+    <color name="curve_line">#EF4444</color>
+    <color name="curve_fill_start">#50DC2626</color>
+    <color name="curve_fill_end">#0007080B</color>
+    <color name="spectrum_bar">#33EF4444</color>
+    <color name="spectrum_bar_peak">#B3EF4444</color>
+
+    <!-- Fader & Knob Colors -->
+    <color name="fader_track">#161A24</color>
+    <color name="fader_progress">#DC2626</color>
+    <color name="fader_thumb">#FFFFFF</color>
+    <color name="fader_thumb_glow">#EF4444</color>
+    <color name="knob_track">#181D27</color>
+    <color name="knob_arc_start">#7F1D1D</color>
+    <color name="knob_arc_mid">#DC2626</color>
+    <color name="knob_arc_end">#EF4444</color>
+    <color name="knob_arc">#EF4444</color>
+    <color name="knob_body">#11141C</color>
+    <color name="knob_cap">#171B24</color>
+    <color name="knob_dot">#EF4444</color>
+
+    <!-- Status -->
+    <color name="power_on">#10B981</color>
+    <color name="power_off">#7F1D1D</color>
+</resources>
