@@ -901,16 +901,23 @@ class _MelopiiShellState extends State<MelopiiShell>
     }
     final t = queue[index];
     final path = t['path'] as String;
+    final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
+    final isOnline = path.startsWith('online://');
     if (autoPlay) _channel.invokeMethod('requestAudioFocus');
-    _engine.playFile(path);
-    if (seekMs > 0) _engine.seekMs(seekMs);
-    if (!autoPlay) _engine.pause();
-    final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
-    _engine.setNextFile((_gaplessPlayback && nextIdx >= 0) ? queue[nextIdx]['path'] as String : null);
+    if (!isOnline) {
+      _engine.playFile(path);
+      if (seekMs > 0) _engine.seekMs(seekMs);
+      if (!autoPlay) _engine.pause();
+      final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
+      final nextPath = nextIdx >= 0 ? queue[nextIdx]['path'] as String : null;
+      _engine.setNextFile((_gaplessPlayback && nextPath != null && !nextPath.startsWith('online://')) ? nextPath : null);
+    } else {
+      _engine.setNextFile(null);
+    }
     _scheduleSaveState();
     _autoFetchLyrics(t);
 
-    final cachedArt = AlbumArtCache.instance.getCached(path);
+    final cachedArt = AlbumArtCache.instance.getCached(artKey);
     setState(() {
       _queue = queue;
       _queueIndex = index;
@@ -922,14 +929,35 @@ class _MelopiiShellState extends State<MelopiiShell>
     widget.onArtChanged(cachedArt, _dynamicColors);
     _updateNotification(t, autoPlay);
 
-    compute(_computeWaveInIsolate, path).then((bars) {
-      if (mounted && _queueIndex == index) {
-        setState(() => _waveformBars = bars);
-      }
-    });
+    if (isOnline) {
+      final videoId = path.substring('online://'.length);
+      _channel.invokeMethod<String>('resolveOnlineAudio', {'videoId': videoId}).then((resolved) {
+        if (!mounted || _queueIndex != index || (_queue.isEmpty || _queue[index]['path'] != path)) return;
+        if (resolved != null && resolved.isNotEmpty) {
+          _engine.playFile(resolved);
+          if (seekMs > 0) _engine.seekMs(seekMs);
+          if (!autoPlay) _engine.pause();
+          compute(_computeWaveInIsolate, resolved).then((bars) {
+            if (mounted && _queueIndex == index) {
+              setState(() => _waveformBars = bars);
+            }
+          });
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not resolve stream for ${t['title'] ?? 'track'}')),
+          );
+        }
+      });
+    } else {
+      compute(_computeWaveInIsolate, path).then((bars) {
+        if (mounted && _queueIndex == index) {
+          setState(() => _waveformBars = bars);
+        }
+      });
+    }
 
     if (cachedArt == null) {
-      AlbumArtCache.instance.load(path).then((art) {
+      AlbumArtCache.instance.load(artKey).then((art) {
         if (mounted && _queueIndex == index) {
           setState(() => _albumArt = art);
           widget.onArtChanged(art, _dynamicColors);
@@ -1572,6 +1600,17 @@ class _MelopiiShellState extends State<MelopiiShell>
                     onMorphOriginRect: (r) => _playerMorphOrigin = r,
                     onTrackAction: _handleTrackAction,
                     onCreatePlaylist: () => _createPlaylistDialog(),
+                    onImportOnlinePlaylist: (name, onlineTracks) {
+                      setState(() {
+                        _playlists.removeWhere((p) => p['name'] == name);
+                        _playlists.insert(0, {
+                          'name': name,
+                          'paths': onlineTracks.map((e) => e['path'] as String).toList(),
+                          'items': onlineTracks,
+                        });
+                      });
+                      _savePlaylists();
+                    },
                     onDeletePlaylist: (name) {
                       setState(() => _playlists.removeWhere((p) => p['name'] == name));
                       _savePlaylists();

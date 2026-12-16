@@ -28,6 +28,7 @@ class LibraryTab extends StatefulWidget {
   final ValueChanged<Rect?>? onMorphOriginRect;
   final void Function(Map<String, dynamic> track, String action)? onTrackAction;
   final VoidCallback? onCreatePlaylist;
+  final void Function(String name, List<Map<String, dynamic>> tracks)? onImportOnlinePlaylist;
   final ValueChanged<String>? onDeletePlaylist;
 
   const LibraryTab({
@@ -46,6 +47,7 @@ class LibraryTab extends StatefulWidget {
     this.onMorphOriginRect,
     this.onTrackAction,
     this.onCreatePlaylist,
+    this.onImportOnlinePlaylist,
     this.onDeletePlaylist,
   });
 
@@ -66,6 +68,11 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   bool _selectionMode = false;
   final Set<String> _selectedPaths = {};
   final Map<String, GlobalKey> _trackItemKeys = {};
+  static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  final TextEditingController _onlineSearchCtrl = TextEditingController();
+  List<Map<String, dynamic>> _onlineResults = const [];
+  bool _onlineLoading = false;
+  bool _spotifyImporting = false;
 
   GlobalKey _keyForTrack(String path) => _trackItemKeys.putIfAbsent(path, () => GlobalKey());
 
@@ -113,6 +120,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     _searchAnim.dispose();
     _searchCtrl.dispose();
     _searchFocus.dispose();
+    _onlineSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -444,6 +452,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                                   6 => 'Queue',
                                   7 => 'Genres',
                                   8 => 'Folders Hierarchy',
+                                  9 => 'Online Music',
                                   _ => 'Library',
                                 },
                           maxLines: 1,
@@ -697,8 +706,10 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                       key: ValueKey('lib_${_subTab}_${_activeGroupName}_${_effectiveViewStyle.name}_${_query.isNotEmpty}'),
                       child: (_subTab == -1 && _query.isEmpty)
                           ? _buildRootLibrary(cs)
-                          : _subTab == 1
-                              ? _buildPlaylistsAndMixes(cs)
+                          : _subTab == 9
+                              ? _buildOnlineSearchView(cs)
+                              : _subTab == 1
+                                  ? _buildPlaylistsAndMixes(cs)
                               : tracks.isEmpty
                                   ? Center(
                                       child: SubtleSpringTap(
@@ -782,6 +793,8 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       ('Playlists', Icons.queue_music_rounded, const Color(0xFFA67C52), 1, '${widget.playlists.length}'),
       ('Top Rated', Icons.star_rounded, const Color(0xFFD46A8E), 5, ''),
       ('Queue', Icons.playlist_play_rounded, const Color(0xFF4DB6AC), 6, '${widget.queue.length}'),
+      ('Online Music', Icons.cloud_queue_rounded, const Color(0xFF38BDF8), 9, 'Stream'),
+      ('Import Spotify Playlist', Icons.playlist_add_check_rounded, const Color(0xFF1DB954), -2, 'Import'),
     ];
 
     return ListView.builder(
@@ -795,6 +808,10 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
             scaleDown: 0.97,
             onTap: () {
               HapticFeedback.selectionClick();
+              if (tabIdx == -2) {
+                _openSpotifyImportDialog(cs);
+                return;
+              }
               setState(() {
                 _subTab = tabIdx;
                 _activeGroupName = null;
@@ -1253,10 +1270,25 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
             title: Text('New Playlist', style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
             onTap: widget.onCreatePlaylist,
           ),
+        ListTile(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          leading: Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(color: const Color(0xFF1DB954).withValues(alpha: 0.18), borderRadius: BorderRadius.circular(12)),
+            child: const Icon(Icons.playlist_add_check_rounded, color: Color(0xFF1DB954)),
+          ),
+          title: const Text('Import Spotify Playlist', style: TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF1DB954))),
+          subtitle: const Text('Paste any public Spotify playlist link', style: TextStyle(fontSize: 11.5, color: SwTheme.textMuted)),
+          onTap: () => _openSpotifyImportDialog(cs),
+        ),
         ...widget.playlists.map((pl) {
           final name = pl['name'] as String? ?? 'Playlist';
+          final rawItems = pl['items'] as List<dynamic>?;
           final paths = (pl['paths'] as List<dynamic>? ?? []).cast<String>();
-          final items = paths.map((p) => trackMap[p]).whereType<Map<String, dynamic>>().toList();
+          final items = (rawItems != null && rawItems.isNotEmpty)
+              ? rawItems.map((e) => Map<String, dynamic>.from(e as Map)).toList()
+              : paths.map((p) => trackMap[p]).whereType<Map<String, dynamic>>().toList();
           return ListTile(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             leading: Container(
@@ -1724,6 +1756,244 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runOnlineSearch(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    setState(() => _onlineLoading = true);
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('searchOnlineMusic', {'query': q, 'limit': 25});
+      if (!mounted) return;
+      setState(() {
+        _onlineResults = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      });
+    } catch (_) {} finally {
+      if (mounted) setState(() => _onlineLoading = false);
+    }
+  }
+
+  Widget _buildOnlineSearchView(ColorScheme cs) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.cloud_queue_rounded, size: 18, color: cs.primary),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: _onlineSearchCtrl,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: _runOnlineSearch,
+                          decoration: const InputDecoration(
+                            hintText: 'Search songs, artists online...',
+                            hintStyle: TextStyle(color: SwTheme.textMuted, fontSize: 14),
+                            border: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.search_rounded, size: 20, color: cs.primary),
+                        onPressed: () => _runOnlineSearch(_onlineSearchCtrl.text),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SubtleSpringTap(
+                onTap: () => _openSpotifyImportDialog(cs),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1DB954).withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(Icons.playlist_add_check_rounded, size: 20, color: Color(0xFF1DB954)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_onlineLoading)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: CircularProgressIndicator(color: cs.primary),
+          )
+        else if (_onlineResults.isEmpty)
+          const Expanded(
+            child: Center(
+              child: Text(
+                'Search online music or import a Spotify playlist\nStreams play natively through Melopii DSP',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: SwTheme.textMuted, fontSize: 13.5),
+              ),
+            ),
+          )
+        else
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 175),
+              itemCount: _onlineResults.length,
+              itemBuilder: (_, i) {
+                final t = _onlineResults[i];
+                final path = t['path'] as String? ?? '';
+                final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? t['artUrl'] as String : path;
+                final isCur = path == widget.currentPath;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Material(
+                    color: isCur ? cs.primary.withValues(alpha: 0.14) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(16),
+                    child: ListTile(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      leading: TrackArtThumbnail(path: artKey, size: 46, radius: 12),
+                      title: Text(
+                        t['title'] as String? ?? 'Unknown',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w600, color: isCur ? cs.primary : SwTheme.textPrimary),
+                      ),
+                      subtitle: Text(
+                        '${t['artist'] ?? ''} • Online',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary),
+                      ),
+                      trailing: Icon(Icons.play_circle_fill_rounded, color: cs.primary, size: 28),
+                      onTap: () => _playFromSource(_onlineResults, i, sourceTab: 9, sourceGroup: null),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _openSpotifyImportDialog(ColorScheme cs) async {
+    final ctrl = TextEditingController();
+    String? errorMsg;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !_spotifyImporting,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDlg) => AlertDialog(
+          backgroundColor: const Color(0xFF171722),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: const Row(
+            children: [
+              Icon(Icons.playlist_add_check_rounded, color: Color(0xFF1DB954), size: 26),
+              SizedBox(width: 10),
+              Text('Import Spotify Playlist', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Paste any public Spotify playlist URL or URI. Tracks are matched automatically for streaming.',
+                style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                enabled: !_spotifyImporting,
+                decoration: InputDecoration(
+                  hintText: 'https://open.spotify.com/playlist/...',
+                  hintStyle: const TextStyle(fontSize: 13, color: SwTheme.textMuted),
+                  filled: true,
+                  fillColor: Colors.white.withValues(alpha: 0.06),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                ),
+              ),
+              if (_spotifyImporting) ...[
+                const SizedBox(height: 14),
+                const Row(
+                  children: [
+                    SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF1DB954))),
+                    SizedBox(width: 10),
+                    Text('Matching tracks...', style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                  ],
+                ),
+              ],
+              if (errorMsg != null) ...[
+                const SizedBox(height: 10),
+                Text(errorMsg!, style: const TextStyle(fontSize: 12, color: Colors.redAccent)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: _spotifyImporting ? null : () => Navigator.pop(dlgCtx),
+              child: const Text('Cancel', style: TextStyle(color: SwTheme.textSecondary)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1DB954),
+                foregroundColor: Colors.black,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: _spotifyImporting
+                  ? null
+                  : () async {
+                      final url = ctrl.text.trim();
+                      if (url.isEmpty) return;
+                      setDlg(() {
+                        _spotifyImporting = true;
+                        errorMsg = null;
+                      });
+                      try {
+                        final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('importSpotifyPlaylist', {'url': url});
+                        if (res != null) {
+                          final name = res['name'] as String? ?? 'Spotify Import';
+                          final rawTracks = (res['tracks'] as List<dynamic>? ?? [])
+                              .map((e) => Map<String, dynamic>.from(e as Map))
+                              .toList();
+                          if (rawTracks.isEmpty) {
+                            setDlg(() {
+                              _spotifyImporting = false;
+                              errorMsg = 'No playable matches found.';
+                            });
+                            return;
+                          }
+                          widget.onImportOnlinePlaylist?.call(name, rawTracks);
+                          if (dlgCtx.mounted) Navigator.pop(dlgCtx);
+                          if (mounted) {
+                            setState(() => _subTab = 1);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Imported "$name" (${rawTracks.length} tracks)')),
+                            );
+                          }
+                        }
+                      } catch (e) {
+                        setDlg(() {
+                          _spotifyImporting = false;
+                          errorMsg = e.toString().replaceFirst('PlatformException(SPOTIFY_IMPORT, ', '').replaceAll(', null, null)', '');
+                        });
+                      } finally {
+                        _spotifyImporting = false;
+                      }
+                    },
+              child: const Text('Import', style: TextStyle(fontWeight: FontWeight.w700)),
             ),
           ],
         ),

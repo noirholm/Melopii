@@ -43,6 +43,7 @@ class MainActivity : FlutterActivity() {
     private var methodChannel: MethodChannel? = null
     private lateinit var autoEqHelper: AutoEqHelper
     private lateinit var visPackHelper: VisPackHelper
+    private lateinit var onlineMusicHelper: OnlineMusicHelper
     private val globalDspHelper = GlobalDspHelper()
     private var pendingLyricsResult: MethodChannel.Result? = null
     private val REQ_PICK_LYRICS = 7001
@@ -110,6 +111,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         autoEqHelper = AutoEqHelper(this)
         visPackHelper = VisPackHelper(this)
+        onlineMusicHelper = OnlineMusicHelper(this)
 
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel = ch
@@ -152,7 +154,47 @@ class MainActivity : FlutterActivity() {
                 "scanAudioTracks" -> result.success(scanMediaStore())
                 "getAlbumArt" -> {
                     val path = call.argument<String>("path")
-                    result.success(if (path != null) extractAlbumArt(path) else null)
+                    if (path != null && (path.startsWith("http://") || path.startsWith("https://"))) {
+                        Thread {
+                            val bytes = onlineMusicHelper.fetchRemoteArt(path)
+                            runOnUiThread { result.success(bytes) }
+                        }.start()
+                    } else {
+                        result.success(if (path != null) extractAlbumArt(path) else null)
+                    }
+                }
+                "searchOnlineMusic" -> {
+                    val query = call.argument<String>("query") ?: ""
+                    val limit = call.argument<Int>("limit") ?: 25
+                    Thread {
+                        val list = onlineMusicHelper.searchOnline(query, limit)
+                        runOnUiThread { result.success(list) }
+                    }.start()
+                }
+                "resolveOnlineAudio" -> {
+                    val videoId = call.argument<String>("videoId") ?: ""
+                    Thread {
+                        val localPath = onlineMusicHelper.resolveAndCacheAudio(videoId)
+                        runOnUiThread { result.success(localPath) }
+                    }.start()
+                }
+                "fetchRemoteArt" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    Thread {
+                        val bytes = onlineMusicHelper.fetchRemoteArt(url)
+                        runOnUiThread { result.success(bytes) }
+                    }.start()
+                }
+                "importSpotifyPlaylist" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    Thread {
+                        try {
+                            val res = onlineMusicHelper.importSpotifyPlaylist(url)
+                            runOnUiThread { result.success(res) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("SPOTIFY_IMPORT", e.message ?: "Import failed", null) }
+                        }
+                    }.start()
                 }
                 "startMediaService" -> {
                     val title = call.argument<String>("title") ?: "SoundWebs"
