@@ -43,6 +43,15 @@ typedef _BoolRetDart = bool Function();
 typedef _RevC = Void Function(Float, Float, Float, Bool);
 typedef _RevDart = void Function(double, double, double, bool);
 
+typedef _RevFullC = Void Function(Float, Float, Float, Float, Float, Float, Bool);
+typedef _RevFullDart = void Function(double, double, double, double, double, double, bool);
+
+typedef _AdvFxC = Void Function(Float, Float, Float);
+typedef _AdvFxDart = void Function(double, double, double);
+
+typedef _ModesC = Void Function(Bool, Bool);
+typedef _ModesDart = void Function(bool, bool);
+
 typedef _SpecC = Void Function(Pointer<Float>, Uint32);
 typedef _SpecDart = void Function(Pointer<Float>, int);
 
@@ -80,6 +89,10 @@ class SoundWebsEngine {
   late final _BoolRetDart _consumeGapless;
   late final _PeaksDart _getPeaks;
   late final _RevDart _setReverb;
+  late final _RevFullDart _setReverbFull;
+  late final _F32Dart _setVirtualization;
+  late final _AdvFxDart _setAdvancedFx;
+  late final _ModesDart _setSoundModes;
   late final _SpecDart _getSpectrum;
   late final _BoolDart _setMono;
   late final _F32Dart _setTempo;
@@ -90,6 +103,8 @@ class SoundWebsEngine {
   late final _WaveDart _computeWaveform;
   late final Pointer<Float> _specBuf;
   late final Pointer<Float> _waveBuf;
+  late final Pointer<Float> _peakLBuf;
+  late final Pointer<Float> _peakRBuf;
 
   bool _initialized = false;
 
@@ -117,6 +132,10 @@ class SoundWebsEngine {
     _consumeGapless = _lib.lookupFunction<_BoolRetC, _BoolRetDart>('sw_consume_gapless_advanced');
     _getPeaks = _lib.lookupFunction<_PeaksC, _PeaksDart>('sw_get_peaks');
     _setReverb = _lib.lookupFunction<_RevC, _RevDart>('sw_set_reverb');
+    _setReverbFull = _lib.lookupFunction<_RevFullC, _RevFullDart>('sw_set_reverb_full');
+    _setVirtualization = _lib.lookupFunction<_F32C, _F32Dart>('sw_set_virtualization');
+    _setAdvancedFx = _lib.lookupFunction<_AdvFxC, _AdvFxDart>('sw_set_advanced_fx');
+    _setSoundModes = _lib.lookupFunction<_ModesC, _ModesDart>('sw_set_sound_modes');
     _getSpectrum = _lib.lookupFunction<_SpecC, _SpecDart>('sw_get_spectrum');
     _setMono = _lib.lookupFunction<_BoolC, _BoolDart>('sw_set_mono');
     _setTempo = _lib.lookupFunction<_F32C, _F32Dart>('sw_set_tempo');
@@ -127,6 +146,8 @@ class SoundWebsEngine {
     _computeWaveform = _lib.lookupFunction<_WaveC, _WaveDart>('sw_compute_waveform');
     _specBuf = calloc<Float>(48);
     _waveBuf = calloc<Float>(72);
+    _peakLBuf = calloc<Float>();
+    _peakRBuf = calloc<Float>();
   }
 
   void init() {
@@ -172,6 +193,33 @@ class SoundWebsEngine {
   void setReverb(double roomSize, double damping, double mix, bool enabled) =>
       _setReverb(roomSize, damping, mix, enabled);
 
+  void setReverbFull({
+    required double roomSize,
+    required double damping,
+    required double preDelay,
+    required double width,
+    required double echoDecay,
+    required double mix,
+    required bool enabled,
+  }) =>
+      _setReverbFull(roomSize, damping, preDelay, width, echoDecay, mix, enabled);
+
+  void setVirtualization(double amount) => _setVirtualization(amount.clamp(0.0, 100.0));
+
+  void setAdvancedFx({
+    required double rotation3d,
+    required double pitchSemitones,
+    required double loudness,
+  }) =>
+      _setAdvancedFx(
+        rotation3d.clamp(0.0, 100.0),
+        pitchSemitones.clamp(-12.0, 12.0),
+        loudness.clamp(0.0, 100.0),
+      );
+
+  void setSoundModes({required bool soundBoost, required bool soundOptimize}) =>
+      _setSoundModes(soundBoost, soundOptimize);
+
   List<double> getSpectrum() {
     _getSpectrum(_specBuf, 48);
     return List<double>.generate(48, (i) => _specBuf[i], growable: false);
@@ -212,14 +260,7 @@ class SoundWebsEngine {
   bool get consumeGaplessAdvanced => _consumeGapless();
 
   (double, double) getPeaks() {
-    final l = calloc<Float>();
-    final r = calloc<Float>();
-    try {
-      _getPeaks(l, r);
-      return (l.value, r.value);
-    } finally {
-      calloc.free(l);
-      calloc.free(r);
-    }
+    _getPeaks(_peakLBuf, _peakRBuf);
+    return (_peakLBuf.value, _peakRBuf.value);
   }
 }

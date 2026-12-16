@@ -99,6 +99,7 @@ class _MelopiiShellState extends State<MelopiiShell>
   final _libraryKey = GlobalKey<LibraryTabState>();
   final _pageCtrl = PageController(initialPage: 0);
   late final AnimationController _sheetCtrl;
+  Rect? _playerMorphOrigin;
 
   int _tab = 0; // 0: Playlist, 1: Equalizer, 2: Settings
   bool _openPlayerOnTap = false;
@@ -149,7 +150,16 @@ class _MelopiiShellState extends State<MelopiiShell>
   bool _reverbEnabled = false;
   double _reverbRoom = 45.0;
   double _reverbDamping = 40.0;
+  double _reverbPreDelay = 18.0;
+  double _reverbWidth = 75.0;
+  double _reverbEchoDecay = 30.0;
   double _reverbMix = 22.0;
+  double _virtualization = 0.0;
+  double _rotation3d = 0.0;
+  double _pitchSemitones = 0.0;
+  double _loudness = 0.0;
+  bool _soundBoost = false;
+  bool _soundOptimize = false;
   bool _monoEnabled = false;
 
   double _volumePercent = 75.0;
@@ -312,7 +322,16 @@ class _MelopiiShellState extends State<MelopiiShell>
         _reverbEnabled = m['reverbEnabled'] as bool? ?? _reverbEnabled;
         _reverbRoom = (m['reverbRoom'] as num?)?.toDouble() ?? _reverbRoom;
         _reverbDamping = (m['reverbDamping'] as num?)?.toDouble() ?? _reverbDamping;
+        _reverbPreDelay = (m['reverbPreDelay'] as num?)?.toDouble() ?? _reverbPreDelay;
+        _reverbWidth = (m['reverbWidth'] as num?)?.toDouble() ?? _reverbWidth;
+        _reverbEchoDecay = (m['reverbEchoDecay'] as num?)?.toDouble() ?? _reverbEchoDecay;
         _reverbMix = (m['reverbMix'] as num?)?.toDouble() ?? _reverbMix;
+        _virtualization = (m['virtualization'] as num?)?.toDouble() ?? _virtualization;
+        _rotation3d = (m['rotation3d'] as num?)?.toDouble() ?? _rotation3d;
+        _pitchSemitones = (m['pitchSemitones'] as num?)?.toDouble() ?? _pitchSemitones;
+        _loudness = (m['loudness'] as num?)?.toDouble() ?? _loudness;
+        _soundBoost = m['soundBoost'] as bool? ?? _soundBoost;
+        _soundOptimize = m['soundOptimize'] as bool? ?? _soundOptimize;
         _monoEnabled = m['monoEnabled'] as bool? ?? _monoEnabled;
         _tempo = (m['tempo'] as num?)?.toDouble() ?? _tempo;
         _dynamicColors = m['dynamicColors'] as bool? ?? _dynamicColors;
@@ -395,7 +414,16 @@ class _MelopiiShellState extends State<MelopiiShell>
         'reverbEnabled': _reverbEnabled,
         'reverbRoom': _reverbRoom,
         'reverbDamping': _reverbDamping,
+        'reverbPreDelay': _reverbPreDelay,
+        'reverbWidth': _reverbWidth,
+        'reverbEchoDecay': _reverbEchoDecay,
         'reverbMix': _reverbMix,
+        'virtualization': _virtualization,
+        'rotation3d': _rotation3d,
+        'pitchSemitones': _pitchSemitones,
+        'loudness': _loudness,
+        'soundBoost': _soundBoost,
+        'soundOptimize': _soundOptimize,
         'monoEnabled': _monoEnabled,
         'tempo': _tempo,
         'dynamicColors': _dynamicColors,
@@ -543,8 +571,23 @@ class _MelopiiShellState extends State<MelopiiShell>
     }
     _engine.setTone(_bass, _treble, _balance, _toneEnabled);
     _engine.setSoundstage(_stereoWidth, _soundstageEnabled);
+    _engine.setVirtualization(_virtualization);
     _engine.setLimiter(_limiterThreshold, _limiterRatio, _limiterEnabled);
-    _engine.setReverb(_reverbRoom, _reverbDamping, _reverbMix, _reverbEnabled);
+    _engine.setReverbFull(
+      roomSize: _reverbRoom,
+      damping: _reverbDamping,
+      preDelay: _reverbPreDelay,
+      width: _reverbWidth,
+      echoDecay: _reverbEchoDecay,
+      mix: _reverbMix,
+      enabled: _reverbEnabled,
+    );
+    _engine.setAdvancedFx(
+      rotation3d: _rotation3d,
+      pitchSemitones: _pitchSemitones,
+      loudness: _loudness,
+    );
+    _engine.setSoundModes(soundBoost: _soundBoost, soundOptimize: _soundOptimize);
     _engine.setMono(_monoEnabled);
     _syncGlobalDsp();
   }
@@ -1341,6 +1384,11 @@ class _MelopiiShellState extends State<MelopiiShell>
         if (didPop) return;
         if (_sheetCtrl.value >= 0.1) {
           _libraryKey.currentState?.restorePlaybackSource();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
+            if (r != null) setState(() => _playerMorphOrigin = r);
+          });
           _animateSheet(0.0);
           return;
         }
@@ -1387,6 +1435,7 @@ class _MelopiiShellState extends State<MelopiiShell>
                       _scheduleSaveState();
                     },
                     onPlayQueue: (q, idx) => _playQueueIndex(q, idx, expandPlayer: true),
+                    onMorphOriginRect: (r) => _playerMorphOrigin = r,
                     onTrackAction: _handleTrackAction,
                     onCreatePlaylist: () => _createPlaylistDialog(),
                     onDeletePlaylist: (name) {
@@ -1406,12 +1455,21 @@ class _MelopiiShellState extends State<MelopiiShell>
                     balance: _balance,
                     soundstageEnabled: _soundstageEnabled,
                     stereoWidth: _stereoWidth,
+                    virtualization: _virtualization,
                     limiterEnabled: _limiterEnabled,
                     limiterThreshold: _limiterThreshold,
                     reverbEnabled: _reverbEnabled,
                     reverbRoom: _reverbRoom,
                     reverbDamping: _reverbDamping,
+                    reverbPreDelay: _reverbPreDelay,
+                    reverbWidth: _reverbWidth,
+                    reverbEchoDecay: _reverbEchoDecay,
                     reverbMix: _reverbMix,
+                    rotation3d: _rotation3d,
+                    pitchSemitones: _pitchSemitones,
+                    loudness: _loudness,
+                    soundBoost: _soundBoost,
+                    soundOptimize: _soundOptimize,
                     volumePercent: _volumePercent,
                     tempo: _tempo,
                     monoEnabled: _monoEnabled,
@@ -1489,6 +1547,11 @@ class _MelopiiShellState extends State<MelopiiShell>
                       _engine.setSoundstage(v, _soundstageEnabled);
                       _syncGlobalDsp();
                     },
+                    onVirtualizationChanged: (v) {
+                      setState(() => _virtualization = v);
+                      _engine.setVirtualization(v);
+                      _scheduleSaveState();
+                    },
                     onLimiterEnabledChanged: (v) {
                       setState(() => _limiterEnabled = v);
                       _engine.setLimiter(_limiterThreshold, _limiterRatio, v);
@@ -1499,19 +1562,129 @@ class _MelopiiShellState extends State<MelopiiShell>
                     },
                     onReverbEnabledChanged: (v) {
                       setState(() => _reverbEnabled = v);
-                      _engine.setReverb(_reverbRoom, _reverbDamping, _reverbMix, v);
+                      _engine.setReverbFull(
+                        roomSize: _reverbRoom,
+                        damping: _reverbDamping,
+                        preDelay: _reverbPreDelay,
+                        width: _reverbWidth,
+                        echoDecay: _reverbEchoDecay,
+                        mix: _reverbMix,
+                        enabled: v,
+                      );
+                      _scheduleSaveState();
                     },
                     onReverbRoomChanged: (v) {
                       setState(() => _reverbRoom = v);
-                      _engine.setReverb(v, _reverbDamping, _reverbMix, _reverbEnabled);
+                      _engine.setReverbFull(
+                        roomSize: v,
+                        damping: _reverbDamping,
+                        preDelay: _reverbPreDelay,
+                        width: _reverbWidth,
+                        echoDecay: _reverbEchoDecay,
+                        mix: _reverbMix,
+                        enabled: _reverbEnabled,
+                      );
+                      _scheduleSaveState();
                     },
                     onReverbDampingChanged: (v) {
                       setState(() => _reverbDamping = v);
-                      _engine.setReverb(_reverbRoom, v, _reverbMix, _reverbEnabled);
+                      _engine.setReverbFull(
+                        roomSize: _reverbRoom,
+                        damping: v,
+                        preDelay: _reverbPreDelay,
+                        width: _reverbWidth,
+                        echoDecay: _reverbEchoDecay,
+                        mix: _reverbMix,
+                        enabled: _reverbEnabled,
+                      );
+                      _scheduleSaveState();
+                    },
+                    onReverbPreDelayChanged: (v) {
+                      setState(() => _reverbPreDelay = v);
+                      _engine.setReverbFull(
+                        roomSize: _reverbRoom,
+                        damping: _reverbDamping,
+                        preDelay: v,
+                        width: _reverbWidth,
+                        echoDecay: _reverbEchoDecay,
+                        mix: _reverbMix,
+                        enabled: _reverbEnabled,
+                      );
+                      _scheduleSaveState();
+                    },
+                    onReverbWidthChanged: (v) {
+                      setState(() => _reverbWidth = v);
+                      _engine.setReverbFull(
+                        roomSize: _reverbRoom,
+                        damping: _reverbDamping,
+                        preDelay: _reverbPreDelay,
+                        width: v,
+                        echoDecay: _reverbEchoDecay,
+                        mix: _reverbMix,
+                        enabled: _reverbEnabled,
+                      );
+                      _scheduleSaveState();
+                    },
+                    onReverbEchoDecayChanged: (v) {
+                      setState(() => _reverbEchoDecay = v);
+                      _engine.setReverbFull(
+                        roomSize: _reverbRoom,
+                        damping: _reverbDamping,
+                        preDelay: _reverbPreDelay,
+                        width: _reverbWidth,
+                        echoDecay: v,
+                        mix: _reverbMix,
+                        enabled: _reverbEnabled,
+                      );
+                      _scheduleSaveState();
                     },
                     onReverbMixChanged: (v) {
                       setState(() => _reverbMix = v);
-                      _engine.setReverb(_reverbRoom, _reverbDamping, v, _reverbEnabled);
+                      _engine.setReverbFull(
+                        roomSize: _reverbRoom,
+                        damping: _reverbDamping,
+                        preDelay: _reverbPreDelay,
+                        width: _reverbWidth,
+                        echoDecay: _reverbEchoDecay,
+                        mix: v,
+                        enabled: _reverbEnabled,
+                      );
+                      _scheduleSaveState();
+                    },
+                    onRotation3dChanged: (v) {
+                      setState(() => _rotation3d = v);
+                      _engine.setAdvancedFx(rotation3d: v, pitchSemitones: _pitchSemitones, loudness: _loudness);
+                      _scheduleSaveState();
+                    },
+                    onPitchChanged: (v) {
+                      setState(() => _pitchSemitones = v);
+                      _engine.setAdvancedFx(rotation3d: _rotation3d, pitchSemitones: v, loudness: _loudness);
+                      _scheduleSaveState();
+                    },
+                    onLoudnessChanged: (v) {
+                      setState(() => _loudness = v);
+                      _engine.setAdvancedFx(rotation3d: _rotation3d, pitchSemitones: _pitchSemitones, loudness: v);
+                      _scheduleSaveState();
+                    },
+                    onSoundBoostChanged: (v) {
+                      setState(() => _soundBoost = v);
+                      _engine.setSoundModes(soundBoost: v, soundOptimize: _soundOptimize);
+                      _scheduleSaveState();
+                    },
+                    onSoundOptimizeChanged: (v) {
+                      setState(() => _soundOptimize = v);
+                      _engine.setSoundModes(soundBoost: _soundBoost, soundOptimize: v);
+                      _scheduleSaveState();
+                    },
+                    onResetToneAndVolume: () {
+                      setState(() {
+                        _bass = 50.0;
+                        _treble = 50.0;
+                        _volumePercent = 75.0;
+                      });
+                      _engine.setTone(50.0, 50.0, _balance, _toneEnabled);
+                      _channel.invokeMethod('setMusicVolume', {'percent': 75.0});
+                      _scheduleSaveState();
                     },
                     onVolumeChanged: (v) {
                       setState(() => _volumePercent = v);
@@ -1698,6 +1871,7 @@ class _MelopiiShellState extends State<MelopiiShell>
               builder: (_, __) => MorphingPlayerOverlay(
                 progress: _sheetCtrl.value,
                 miniBottom: miniBottom,
+                morphOriginRect: _playerMorphOrigin,
                 currentTrack: currentTrack,
                 queue: _queue,
                 queueIndex: _queueIndex,
@@ -1734,16 +1908,30 @@ class _MelopiiShellState extends State<MelopiiShell>
                     _animateSheet(1.0, velocity: 1.5);
                   } else if (vel < -280) {
                     _libraryKey.currentState?.restorePlaybackSource();
+                    final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
+                    if (r != null) setState(() => _playerMorphOrigin = r);
                     _animateSheet(0.0, velocity: -1.5);
                   } else {
                     final target = _sheetCtrl.value >= 0.45 ? 1.0 : 0.0;
-                    if (target == 0.0) _libraryKey.currentState?.restorePlaybackSource();
+                    if (target == 0.0) {
+                      _libraryKey.currentState?.restorePlaybackSource();
+                      final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
+                      if (r != null) setState(() => _playerMorphOrigin = r);
+                    }
                     _animateSheet(target);
                   }
                 },
-                onExpand: () => _animateSheet(1.0),
+                onExpand: () {
+                  setState(() => _playerMorphOrigin = null);
+                  _animateSheet(1.0);
+                },
                 onCollapse: () {
                   _libraryKey.currentState?.restorePlaybackSource();
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!mounted) return;
+                    final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
+                    if (r != null) setState(() => _playerMorphOrigin = r);
+                  });
                   _animateSheet(0.0);
                 },
                 onPlayPause: _togglePlayPause,

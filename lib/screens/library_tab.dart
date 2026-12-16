@@ -25,6 +25,7 @@ class LibraryTab extends StatefulWidget {
   final VoidCallback onRescan;
   final ValueChanged<LibraryViewStyle>? onViewStyleChanged;
   final void Function(List<Map<String, dynamic>> queue, int index) onPlayQueue;
+  final ValueChanged<Rect?>? onMorphOriginRect;
   final void Function(Map<String, dynamic> track, String action)? onTrackAction;
   final VoidCallback? onCreatePlaylist;
   final ValueChanged<String>? onDeletePlaylist;
@@ -42,6 +43,7 @@ class LibraryTab extends StatefulWidget {
     required this.onRescan,
     this.onViewStyleChanged,
     required this.onPlayQueue,
+    this.onMorphOriginRect,
     this.onTrackAction,
     this.onCreatePlaylist,
     this.onDeletePlaylist,
@@ -52,7 +54,8 @@ class LibraryTab extends StatefulWidget {
 }
 
 class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMixin {
-  int _subTab = 0; // 0: Tracks, 1: Playlists, 2: Albums, 3: Artists, 4: Folders, 5: Top Rated, 6: Queue
+  // -1: Main Library list, 0: All Songs, 1: Playlists, 2: Albums, 3: Artists, 4: Folders, 5: Top Rated, 6: Queue, 7: Genres, 8: Folders Hierarchy
+  int _subTab = -1;
   String _query = '';
   String _sortBy = 'title';
   String? _activeGroupName;
@@ -62,9 +65,22 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   LibraryViewStyle? _groupViewOverride;
   bool _selectionMode = false;
   final Set<String> _selectedPaths = {};
+  final Map<String, GlobalKey> _trackItemKeys = {};
+
+  GlobalKey _keyForTrack(String path) => _trackItemKeys.putIfAbsent(path, () => GlobalKey());
+
+  Rect? rectForTrack(String? path) {
+    if (path == null || path.isEmpty) return null;
+    final ctx = _trackItemKeys[path]?.currentContext;
+    if (ctx == null) return null;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return null;
+    final pos = box.localToGlobal(Offset.zero);
+    return pos & box.size;
+  }
 
   LibraryViewStyle get _effectiveViewStyle {
-    final inGroupRoot = (_subTab == 2 || _subTab == 3 || _subTab == 4) && _activeGroupName == null;
+    final inGroupRoot = (_subTab == 2 || _subTab == 3 || _subTab == 4 || _subTab == 7 || _subTab == 8) && _activeGroupName == null;
     if (inGroupRoot) return _groupViewOverride ?? LibraryViewStyle.grid;
     return widget.viewStyle;
   }
@@ -129,9 +145,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       });
       return true;
     }
-    if (_subTab != 4) {
+    if (_subTab != -1) {
       setState(() {
-        _subTab = 4;
+        _subTab = -1;
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
@@ -180,17 +196,21 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     }
   }
 
-  void _playFromSource(List<Map<String, dynamic>> queue, int index, {int? sourceTab, String? sourceGroup}) {
-    _lastPlayTab = sourceTab ?? _subTab;
+  void _playFromSource(List<Map<String, dynamic>> queue, int index, {int? sourceTab, String? sourceGroup, Rect? originRect}) {
+    final effectiveTab = sourceTab ?? (_subTab < 0 ? 0 : _subTab);
+    _lastPlayTab = effectiveTab;
     _lastPlayGroup = sourceGroup ?? _activeGroupName;
+    final path = (index >= 0 && index < queue.length) ? (queue[index]['path'] as String?) : null;
+    widget.onMorphOriginRect?.call(originRect ?? rectForTrack(path));
     widget.onPlayQueue(queue, index);
   }
 
   void restorePlaybackSource() {
     if (!mounted) return;
-    if (_subTab != _lastPlayTab || _activeGroupName != _lastPlayGroup) {
+    final targetTab = _lastPlayTab < 0 ? 0 : _lastPlayTab;
+    if (_subTab != targetTab || _activeGroupName != _lastPlayGroup) {
       setState(() {
-        _subTab = _lastPlayTab;
+        _subTab = targetTab;
         _activeGroupName = _lastPlayGroup;
         _rebuildCacheIfNeeded();
       });
@@ -207,8 +227,13 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       base = List<Map<String, dynamic>>.from(widget.queue);
     } else if (_subTab == 5) {
       base = widget.tracks.where((t) => (widget.ratings[t['path']] ?? 0) > 0).toList();
-    } else if ((_subTab == 2 || _subTab == 3 || _subTab == 4) && _activeGroupName != null) {
-      final groupKey = _subTab == 2 ? 'album' : (_subTab == 3 ? 'artist' : 'folder');
+    } else if ((_subTab == 2 || _subTab == 3 || _subTab == 4 || _subTab == 7 || _subTab == 8) && _activeGroupName != null) {
+      final groupKey = switch (_subTab) {
+        2 => 'album',
+        3 => 'artist',
+        7 => 'genre',
+        _ => 'folder',
+      };
       base = widget.tracks.where((t) => (t[groupKey] as String? ?? 'Unknown') == _activeGroupName).toList();
     } else {
       base = List<Map<String, dynamic>>.from(widget.tracks);
@@ -272,9 +297,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
-    } else if (_subTab != 4) {
+    } else if (_subTab != -1) {
       setState(() {
-        _subTab = 4;
+        _subTab = -1;
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
@@ -357,11 +382,11 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           children: [
             Column(
               children: [
-                // Dynamic Top-Left Poweramp [↑ Library / Parent] Pill
+                // Dynamic Top-Left Poweramp [← Library / Parent] Pill
                 AnimatedSize(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  child: (_activeGroupName != null || _subTab != 4)
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutQuart,
+                  child: (_activeGroupName != null || _subTab != -1)
                       ? Padding(
                           padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
                           child: Align(
@@ -385,6 +410,8 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                                           ? switch (_subTab) {
                                               2 => 'Albums',
                                               3 => 'Artists',
+                                              7 => 'Genres',
+                                              8 => 'Folders Hierarchy',
                                               _ => 'Folders',
                                             }
                                           : 'Library',
@@ -405,8 +432,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                       Expanded(
                         child: Text(
                           _activeGroupName != null
-                              ? (_subTab == 4 ? _activeGroupName!.split('/').last : _activeGroupName!)
+                              ? ((_subTab == 4 || _subTab == 8) ? _activeGroupName!.split('/').last : _activeGroupName!)
                               : switch (_subTab) {
+                                  -1 => 'Library',
                                   0 => 'All Songs',
                                   1 => 'Playlists',
                                   2 => 'Albums',
@@ -414,11 +442,13 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                                   4 => 'Folders',
                                   5 => 'Top Rated',
                                   6 => 'Queue',
-                                  _ => 'Playlist',
+                                  7 => 'Genres',
+                                  8 => 'Folders Hierarchy',
+                                  _ => 'Library',
                                 },
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.4),
+                          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, letterSpacing: -0.5),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -586,32 +616,10 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
               ),
             ),
 
-            SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                children: [
-                  _pill('Tracks · ${widget.tracks.length}', 0, cs),
-                  const SizedBox(width: 8),
-                  _pill('Playlists · ${widget.playlists.length}', 1, cs),
-                  const SizedBox(width: 8),
-                  _pill('Albums', 2, cs),
-                  const SizedBox(width: 8),
-                  _pill('Artists', 3, cs),
-                  const SizedBox(width: 8),
-                  _pill('Folders', 4, cs),
-                  const SizedBox(width: 8),
-                  _pill('Top Rated', 5, cs),
-                  const SizedBox(width: 8),
-                  _pill('Queue · ${widget.queue.length}', 6, cs),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
+            // Top row tab pills removed — Library root shows Poweramp-style category list
 
             // Folder/Album/Artist breadcrumb when zoomed into a group
-            if (_activeGroupName != null && (_subTab == 2 || _subTab == 3 || _subTab == 4))
+            if (_activeGroupName != null && (_subTab == 2 || _subTab == 3 || _subTab == 4 || _subTab == 7 || _subTab == 8))
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
                 child: Row(
@@ -666,37 +674,53 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                   scale: 1.0 + (_pinchScale - 1.0) * 0.18,
                   duration: const Duration(milliseconds: 90),
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 280),
-                    switchInCurve: Curves.easeOutCubic,
+                    duration: const Duration(milliseconds: 340),
+                    switchInCurve: Curves.easeOutQuart,
                     switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
-                        child: child,
-                      ),
-                    ),
+                    transitionBuilder: (child, anim) {
+                      final fade = CurvedAnimation(parent: anim, curve: const Interval(0.0, 0.88, curve: Curves.easeOut));
+                      final zoom = Tween<double>(begin: 0.92, end: 1.0).animate(
+                        CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+                      );
+                      final slide = Tween<Offset>(begin: const Offset(0, 0.028), end: Offset.zero).animate(
+                        CurvedAnimation(parent: anim, curve: Curves.easeOutQuart),
+                      );
+                      return FadeTransition(
+                        opacity: fade,
+                        child: SlideTransition(
+                          position: slide,
+                          child: ScaleTransition(scale: zoom, child: child),
+                        ),
+                      );
+                    },
                     child: KeyedSubtree(
-                      key: ValueKey('lib_${_subTab}_${_activeGroupName}_${_effectiveViewStyle.name}'),
-                      child: _subTab == 1
-                          ? _buildPlaylistsAndMixes(cs)
-                          : tracks.isEmpty
-                              ? Center(
-                                  child: SubtleSpringTap(
-                                    onTap: widget.onRescan,
-                                    child: GlassSurface(
-                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                      child: Text(_subTab == 5 ? 'No Rated Tracks Yet' : 'Scan Audio Library', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
-                                    ),
-                                  ),
-                                )
-                              : (_subTab == 0 || _subTab == 5 || _subTab == 6 || _activeGroupName != null)
-                                  ? _buildTrackCollection(tracks, cs)
-                                  : _buildGrouped(
-                                      tracks,
-                                      _subTab == 2 ? 'album' : (_subTab == 3 ? 'artist' : 'folder'),
-                                      cs,
-                                    ),
+                      key: ValueKey('lib_${_subTab}_${_activeGroupName}_${_effectiveViewStyle.name}_${_query.isNotEmpty}'),
+                      child: (_subTab == -1 && _query.isEmpty)
+                          ? _buildRootLibrary(cs)
+                          : _subTab == 1
+                              ? _buildPlaylistsAndMixes(cs)
+                              : tracks.isEmpty
+                                  ? Center(
+                                      child: SubtleSpringTap(
+                                        onTap: widget.onRescan,
+                                        child: GlassSurface(
+                                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                          child: Text(_subTab == 5 ? 'No Rated Tracks Yet' : 'Scan Audio Library', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+                                        ),
+                                      ),
+                                    )
+                                  : (_subTab <= 0 || _subTab == 5 || _subTab == 6 || _activeGroupName != null)
+                                      ? _buildTrackCollection(tracks, cs)
+                                      : _buildGrouped(
+                                          tracks,
+                                          switch (_subTab) {
+                                            2 => 'album',
+                                            3 => 'artist',
+                                            7 => 'genre',
+                                            _ => 'folder',
+                                          },
+                                          cs,
+                                        ),
                     ),
                   ),
                   ),
@@ -747,30 +771,76 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     );
   }
 
-  Widget _pill(String label, int index, ColorScheme cs) {
-    final active = _subTab == index;
-    return GestureDetector(
-      onTap: () => setState(() {
-        _subTab = index;
-        _activeGroupName = null;
-        _rebuildCacheIfNeeded();
-      }),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? cs.primary.withValues(alpha: 0.20) : SwTheme.surfaceGlass,
-          borderRadius: BorderRadius.circular(18),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: active ? cs.primary : SwTheme.textSecondary,
+  Widget _buildRootLibrary(ColorScheme cs) {
+    final categories = <(String, IconData, Color, int, String)>[
+      ('All Songs', Icons.music_note_rounded, const Color(0xFF6E85D6), 0, '${widget.tracks.length}'),
+      ('Folders', Icons.folder_rounded, const Color(0xFF5A8DEE), 4, ''),
+      ('Folders Hierarchy', Icons.folder_copy_rounded, const Color(0xFF5C6BC0), 8, ''),
+      ('Albums', Icons.album_rounded, const Color(0xFF7E57C2), 2, ''),
+      ('Artists', Icons.mic_rounded, const Color(0xFF8E7CC3), 3, ''),
+      ('Genres', Icons.piano_rounded, const Color(0xFF9C4E8B), 7, ''),
+      ('Playlists', Icons.queue_music_rounded, const Color(0xFFA67C52), 1, '${widget.playlists.length}'),
+      ('Top Rated', Icons.star_rounded, const Color(0xFFD46A8E), 5, ''),
+      ('Queue', Icons.playlist_play_rounded, const Color(0xFF4DB6AC), 6, '${widget.queue.length}'),
+    ];
+
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 175),
+      itemCount: categories.length,
+      itemBuilder: (context, i) {
+        final (label, icon, tint, tabIdx, badge) = categories[i];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: SubtleSpringTap(
+            scaleDown: 0.97,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                _subTab = tabIdx;
+                _activeGroupName = null;
+                _rebuildCacheIfNeeded();
+              });
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                color: Colors.transparent,
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: tint.withValues(alpha: 0.24),
+                    ),
+                    child: Icon(icon, size: 22, color: tint.withValues(alpha: 0.95)),
+                  ),
+                  const SizedBox(width: 18),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.2,
+                        color: SwTheme.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (badge.isNotEmpty)
+                    Text(
+                      badge,
+                      style: const TextStyle(fontSize: 12.5, color: SwTheme.textMuted, fontWeight: FontWeight.w500),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -837,6 +907,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           final isCur = path == widget.currentPath;
           final selected = _selectedPaths.contains(path);
           return SubtleSpringTap(
+            key: _keyForTrack(path),
             scaleDown: 0.96,
             onTap: () => _selectionMode ? _toggleSelected(path) : _playFromSource(tracks, i),
             child: GestureDetector(
@@ -908,6 +979,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
         final isCur = path == widget.currentPath;
         final selected = _selectedPaths.contains(path);
         return Padding(
+          key: _keyForTrack(path),
           padding: const EdgeInsets.only(bottom: 4),
           child: Material(
             color: selected

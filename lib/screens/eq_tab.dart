@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../data/presets.dart';
 import '../engine/player_state.dart';
 import '../theme/soundwebs_theme.dart';
 import '../widgets/eq_curve_painter.dart';
 import '../widgets/rotary_knob.dart';
+import '../widgets/sw_menu.dart';
 
-class EqTab extends StatelessWidget {
+class EqTab extends StatefulWidget {
   final PlayerTelemetry telemetry;
   final bool masterEnabled;
   final String presetName;
@@ -17,12 +19,21 @@ class EqTab extends StatelessWidget {
   final double balance;
   final bool soundstageEnabled;
   final double stereoWidth;
+  final double virtualization;
   final bool limiterEnabled;
   final double limiterThreshold;
   final bool reverbEnabled;
   final double reverbRoom;
   final double reverbDamping;
+  final double reverbPreDelay;
+  final double reverbWidth;
+  final double reverbEchoDecay;
   final double reverbMix;
+  final double rotation3d;
+  final double pitchSemitones;
+  final double loudness;
+  final bool soundBoost;
+  final bool soundOptimize;
   final double volumePercent;
   final double tempo;
   final bool monoEnabled;
@@ -45,13 +56,23 @@ class EqTab extends StatelessWidget {
   final ValueChanged<double> onBalanceChanged;
   final ValueChanged<bool> onSoundstageEnabledChanged;
   final ValueChanged<double> onStereoWidthChanged;
+  final ValueChanged<double>? onVirtualizationChanged;
   final ValueChanged<bool> onLimiterEnabledChanged;
   final ValueChanged<double> onLimiterThresholdChanged;
   final ValueChanged<bool> onReverbEnabledChanged;
   final ValueChanged<double> onReverbRoomChanged;
   final ValueChanged<double> onReverbDampingChanged;
+  final ValueChanged<double>? onReverbPreDelayChanged;
+  final ValueChanged<double>? onReverbWidthChanged;
+  final ValueChanged<double>? onReverbEchoDecayChanged;
   final ValueChanged<double> onReverbMixChanged;
+  final ValueChanged<double>? onRotation3dChanged;
+  final ValueChanged<double>? onPitchChanged;
+  final ValueChanged<double>? onLoudnessChanged;
+  final ValueChanged<bool>? onSoundBoostChanged;
+  final ValueChanged<bool>? onSoundOptimizeChanged;
   final ValueChanged<double> onVolumeChanged;
+  final VoidCallback? onResetToneAndVolume;
   final VoidCallback onOpenAutoEq;
 
   const EqTab({
@@ -67,12 +88,21 @@ class EqTab extends StatelessWidget {
     required this.balance,
     required this.soundstageEnabled,
     required this.stereoWidth,
+    this.virtualization = 0.0,
     required this.limiterEnabled,
     required this.limiterThreshold,
     required this.reverbEnabled,
     required this.reverbRoom,
     required this.reverbDamping,
+    this.reverbPreDelay = 18.0,
+    this.reverbWidth = 75.0,
+    this.reverbEchoDecay = 30.0,
     required this.reverbMix,
+    this.rotation3d = 0.0,
+    this.pitchSemitones = 0.0,
+    this.loudness = 0.0,
+    this.soundBoost = false,
+    this.soundOptimize = false,
     required this.volumePercent,
     this.tempo = 1.0,
     this.monoEnabled = false,
@@ -94,322 +124,174 @@ class EqTab extends StatelessWidget {
     required this.onBalanceChanged,
     required this.onSoundstageEnabledChanged,
     required this.onStereoWidthChanged,
+    this.onVirtualizationChanged,
     required this.onLimiterEnabledChanged,
     required this.onLimiterThresholdChanged,
     required this.onReverbEnabledChanged,
     required this.onReverbRoomChanged,
     required this.onReverbDampingChanged,
+    this.onReverbPreDelayChanged,
+    this.onReverbWidthChanged,
+    this.onReverbEchoDecayChanged,
     required this.onReverbMixChanged,
+    this.onRotation3dChanged,
+    this.onPitchChanged,
+    this.onLoudnessChanged,
+    this.onSoundBoostChanged,
+    this.onSoundOptimizeChanged,
     required this.onVolumeChanged,
+    this.onResetToneAndVolume,
     required this.onOpenAutoEq,
   });
+
+  @override
+  State<EqTab> createState() => _EqTabState();
+}
+
+class _EqTabState extends State<EqTab> {
+  int _subPage = 0; // 0: Equalizer, 1: Decks & FX
+
+  Future<void> _openPresetsDropdown(BuildContext btnCtx) async {
+    final box = btnCtx.findRenderObject() as RenderBox;
+    final pos = box.localToGlobal(Offset.zero);
+    final screen = MediaQuery.of(btnCtx).size;
+    final all = [...widget.userPresets, ...kSoundWebsPresets];
+    final items = <SwMenuOption<String>>[
+      const SwMenuOption(value: '__save__', label: 'Save Current Preset', icon: Icons.add_circle_outline_rounded),
+      for (final p in all)
+        SwMenuOption(
+          value: p.name,
+          label: p.name,
+          icon: widget.userPresets.any((u) => u.name == p.name) ? Icons.star_rounded : Icons.graphic_eq_rounded,
+          selected: p.name == widget.presetName,
+        ),
+    ];
+    final chosen = await showSwMenu<String>(
+      context: btnCtx,
+      position: RelativeRect.fromLTRB(
+        pos.dx,
+        pos.dy + box.size.height + 6,
+        screen.width - pos.dx - box.size.width,
+        0,
+      ),
+      items: items,
+    );
+    if (chosen == null) return;
+    if (chosen == '__save__') {
+      widget.onSavePreset();
+      return;
+    }
+    final match = all.where((p) => p.name == chosen);
+    if (match.isNotEmpty) {
+      widget.onPresetSelected(match.first);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return SafeArea(
       bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 10, 18, 170),
+      child: Column(
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Equalizer',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.4),
-              ),
-              Row(
-                children: [
-                  SubtleSpringTap(
-                    onTap: () => _openAdvancedEq(context),
-                    child: GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      radius: 18,
-                      child: Row(
-                        children: [
-                          Icon(Icons.tune_rounded, size: 15, color: cs.primary),
-                          const SizedBox(width: 5),
-                          const Text('Adv', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  SubtleSpringTap(
-                    onTap: onOpenAutoEq,
-                    child: GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      radius: 18,
-                      child: Row(
-                        children: [
-                          Icon(Icons.headphones_rounded, size: 15, color: cs.primary),
-                          const SizedBox(width: 5),
-                          const Text('AutoEQ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Switch(
-                    value: masterEnabled,
-                    activeColor: cs.primary,
-                    onChanged: onMasterChanged,
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          GlassSurface(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
+            child: Row(
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      presetName,
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: cs.primary),
+                const Text(
+                  'Equalizer',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.4),
+                ),
+                const Spacer(),
+                // Presets Dropdown Menu Pill on top right of EQ toggles
+                Builder(
+                  builder: (btnCtx) => SubtleSpringTap(
+                    onTap: () => _openPresetsDropdown(btnCtx),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.tune_rounded, size: 14, color: cs.primary),
+                          const SizedBox(width: 5),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 88),
+                            child: Text(
+                              widget.presetName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: cs.primary),
+                        ],
+                      ),
                     ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                SubtleSpringTap(
+                  onTap: widget.onOpenAutoEq,
+                  child: GlassSurface(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    radius: 18,
+                    child: Row(
                       children: [
-                        GestureDetector(
-                          onTap: () => onPresetSelected(const EqPreset('Flat', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: SwTheme.surfaceGlass,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: const Text('Reset', style: TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        GestureDetector(
-                          onTap: onSavePreset,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: cs.primary.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.add_rounded, size: 14, color: cs.primary),
-                                const SizedBox(width: 3),
-                                Text('Save', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: cs.primary)),
-                              ],
-                            ),
-                          ),
-                        ),
+                        Icon(Icons.headphones_rounded, size: 14, color: cs.primary),
+                        const SizedBox(width: 4),
+                        const Text('AutoEQ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
                       ],
                     ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                ListenableBuilder(
-                  listenable: telemetry,
-                  builder: (_, __) => EqCurveView(
-                    gains: bands,
-                    peakL: telemetry.peakL,
-                    peakR: telemetry.peakR,
-                    enabled: masterEnabled,
                   ),
                 ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 34,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: userPresets.length + kSoundWebsPresets.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (_, i) {
-                      final isUser = i < userPresets.length;
-                      final p = isUser ? userPresets[i] : kSoundWebsPresets[i - userPresets.length];
-                      final selected = p.name == presetName;
-                      return GestureDetector(
-                        onTap: () => onPresetSelected(p),
-                        onLongPress: isUser ? () => onDeleteUserPreset(p.name) : null,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: selected ? cs.primary.withValues(alpha: 0.22) : SwTheme.surfaceGlass,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (isUser) ...[
-                                Icon(Icons.star_rounded, size: 12, color: selected ? cs.primary : SwTheme.textSecondary),
-                                const SizedBox(width: 4),
-                              ],
-                              Text(
-                                p.name,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: selected ? cs.primary : SwTheme.textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          GlassSurface(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    const Text('Preamp', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                    Expanded(
-                      child: Slider(
-                        min: -15,
-                        max: 15,
-                        value: preamp,
-                        activeColor: cs.primary,
-                        inactiveColor: Colors.white.withValues(alpha: 0.08),
-                        onChanged: onPreampChanged,
-                      ),
-                    ),
-                    SizedBox(
-                      width: 56,
-                      child: Text(
-                        '${preamp >= 0 ? '+' : ''}${preamp.toStringAsFixed(1)} dB',
-                        textAlign: TextAlign.right,
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                SizedBox(
-                  height: 175,
-                  child: Row(
-                    children: List.generate(10, (i) {
-                      return Expanded(
-                        child: Column(
-                          children: [
-                            Text(bands[i].toStringAsFixed(0), style: const TextStyle(fontSize: 10, color: SwTheme.textSecondary)),
-                            Expanded(
-                              child: RotatedBox(
-                                quarterTurns: 3,
-                                child: SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 3,
-                                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                                  ),
-                                  child: Slider(
-                                    min: -15,
-                                    max: 15,
-                                    value: bands[i],
-                                    activeColor: cs.primary,
-                                    inactiveColor: Colors.white.withValues(alpha: 0.08),
-                                    onChanged: (v) => onBandChanged(i, v),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Text(kEqBandLabels[i], style: const TextStyle(fontSize: 10, color: SwTheme.textMuted)),
-                          ],
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          GlassSurface(
-            child: Column(
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Tone', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                    Switch(value: toneEnabled, activeColor: cs.primary, onChanged: onToneEnabledChanged),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    RotaryKnob(label: 'Bass', value: bass, min: 0, max: 100, defaultValue: 50, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.round()}%', onChanged: onBassChanged),
-                    RotaryKnob(label: 'Treble', value: treble, min: 0, max: 100, defaultValue: 50, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.round()}%', onChanged: onTrebleChanged),
-                    RotaryKnob(label: 'Balance', value: balance, min: -100, max: 100, defaultValue: 0, colorfulArcs: colorfulKnobs, valueLabel: (v) => v.abs() < 2 ? 'Center' : (v < 0 ? 'L${(-v).round()}' : 'R${v.round()}'), onChanged: onBalanceChanged),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          GlassSurface(
-            child: Column(
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Soundstage & Limiter', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                    Switch(value: soundstageEnabled, activeColor: cs.primary, onChanged: onSoundstageEnabledChanged),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    RotaryKnob(label: 'Volume', value: volumePercent, min: 0, max: 100, defaultValue: 75, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.round()}%', onChanged: onVolumeChanged),
-                    RotaryKnob(label: 'Width', value: stereoWidth, min: 0, max: 1000, defaultValue: 500, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${(v / 500).toStringAsFixed(1)}x', onChanged: onStereoWidthChanged),
-                    RotaryKnob(label: 'Limiter', value: limiterThreshold, min: -12, max: 0, defaultValue: -1, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.toStringAsFixed(1)} dB', onChanged: onLimiterThresholdChanged),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Soft Anti-Clipping Limiter', style: TextStyle(fontSize: 14)),
-                  value: limiterEnabled,
+                const SizedBox(width: 4),
+                Switch(
+                  value: widget.masterEnabled,
                   activeColor: cs.primary,
-                  onChanged: onLimiterEnabledChanged,
+                  onChanged: widget.onMasterChanged,
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 14),
 
-          GlassSurface(
-            child: Column(
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Reverb', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                    Switch(value: reverbEnabled, activeColor: cs.primary, onChanged: onReverbEnabledChanged),
-                  ],
+          // Two-Tab Switcher: Equalizer | Decks & FX
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                children: [
+                  _tabButton('Equalizer', Icons.equalizer_rounded, 0, cs),
+                  _tabButton('Decks & FX', Icons.album_rounded, 1, cs),
+                ],
+              ),
+            ),
+          ),
+
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 320),
+              switchInCurve: Curves.easeOutQuart,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
+                  child: child,
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    RotaryKnob(label: 'Room', value: reverbRoom, min: 0, max: 100, defaultValue: 45, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.round()}%', onChanged: onReverbRoomChanged),
-                    RotaryKnob(label: 'Damping', value: reverbDamping, min: 0, max: 100, defaultValue: 40, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.round()}%', onChanged: onReverbDampingChanged),
-                    RotaryKnob(label: 'Mix', value: reverbMix, min: 0, max: 100, defaultValue: 22, colorfulArcs: colorfulKnobs, valueLabel: (v) => '${v.round()}%', onChanged: onReverbMixChanged),
-                  ],
-                ),
-              ],
+              ),
+              child: _subPage == 0
+                  ? _buildMainEqPage(cs)
+                  : _buildDecksAndFxPage(cs),
             ),
           ),
         ],
@@ -417,100 +299,35 @@ class EqTab extends StatelessWidget {
     );
   }
 
-  void _openAdvancedEq(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (ctx) => Scaffold(
-          backgroundColor: SwTheme.canvas,
-          appBar: AppBar(
-            backgroundColor: SwTheme.canvas,
-            elevation: 0,
-            title: const Text('Advanced EQ & DSP', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
+  Widget _tabButton(String label, IconData icon, int index, ColorScheme cs) {
+    final active = _subPage == index;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          if (_subPage != index) {
+            HapticFeedback.selectionClick();
+            setState(() => _subPage = index);
+          }
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutQuart,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? cs.primary.withValues(alpha: 0.22) : Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              GlassSurface(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('LIVE SIGNAL TELEMETRY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
-                    const SizedBox(height: 10),
-                    ListenableBuilder(
-                      listenable: telemetry,
-                      builder: (_, __) => Column(
-                        children: [
-                          _meterBar('L', telemetry.peakL, cs),
-                          const SizedBox(height: 8),
-                          _meterBar('R', telemetry.peakR, cs),
-                          const SizedBox(height: 10),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text('Sample Rate: ${(telemetry.sampleRate / 1000).toStringAsFixed(1)} kHz', style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                              Text(telemetry.isPlaying ? 'ACTIVE STREAM' : 'IDLE', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: cs.primary)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              GlassSurface(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('System-Wide Global DSP'),
-                      subtitle: const Text('Attach Android Equalizer, BassBoost & Virtualizer to external media', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                      value: globalDsp,
-                      activeColor: cs.primary,
-                      onChanged: (v) {
-                        onGlobalDspChanged?.call(v);
-                        Navigator.pop(ctx);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Soft Anti-Clipping Limiter'),
-                      subtitle: Text('Threshold: ${limiterThreshold.toStringAsFixed(1)} dB', style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                      value: limiterEnabled,
-                      activeColor: cs.primary,
-                      onChanged: (v) {
-                        onLimiterEnabledChanged(v);
-                        Navigator.pop(ctx);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Mono Downmix'),
-                      subtitle: const Text('Sum Left + Right channels cleanly', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
-                      value: monoEnabled,
-                      activeColor: cs.primary,
-                      onChanged: (v) {
-                        onMonoChanged?.call(v);
-                        Navigator.pop(ctx);
-                      },
-                    ),
-                    if (onTempoChanged != null)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Playback Tempo / Speed'),
-                        subtitle: Slider(
-                          min: 0.5,
-                          max: 2.0,
-                          divisions: 30,
-                          value: tempo,
-                          activeColor: cs.primary,
-                          onChanged: onTempoChanged,
-                        ),
-                        trailing: Text('${tempo.toStringAsFixed(2)}x', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
-                      ),
-                  ],
+              Icon(icon, size: 15, color: active ? cs.primary : SwTheme.textSecondary),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: active ? cs.primary : SwTheme.textSecondary,
                 ),
               ),
             ],
@@ -520,20 +337,494 @@ class EqTab extends StatelessWidget {
     );
   }
 
-  Widget _meterBar(String ch, double level, ColorScheme cs) {
-    final norm = level.clamp(0.0, 1.0);
-    return Row(
+  Widget _buildMainEqPage(ColorScheme cs) {
+    return ListView(
+      key: const ValueKey('eq_page_0'),
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 175),
       children: [
-        SizedBox(width: 18, child: Text(ch, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: SwTheme.textSecondary))),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: norm,
-              minHeight: 8,
-              backgroundColor: Colors.white.withValues(alpha: 0.08),
-              valueColor: AlwaysStoppedAnimation(norm > 0.88 ? const Color(0xFFFF5555) : cs.primary),
-            ),
+        // Cute Alive Reactive Equalizer Visualizer Card
+        GlassSurface(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.auto_awesome_rounded, size: 15, color: cs.primary),
+                      const SizedBox(width: 6),
+                      Text(
+                        widget.presetName,
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: cs.primary),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      GestureDetector(
+                        onTap: () => widget.onPresetSelected(const EqPreset('Flat', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: SwTheme.surfaceGlass,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Text('Reset EQ', style: TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        onTap: widget.onSavePreset,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: cs.primary.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add_rounded, size: 14, color: cs.primary),
+                              const SizedBox(width: 3),
+                              Text('Save', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: cs.primary)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ListenableBuilder(
+                listenable: widget.telemetry,
+                builder: (_, __) => EqCurveView(
+                  gains: widget.bands,
+                  spectrum: widget.telemetry.spectrum,
+                  peakL: widget.telemetry.peakL,
+                  peakR: widget.telemetry.peakR,
+                  phase: widget.telemetry.visPhase,
+                  enabled: widget.masterEnabled,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 10-Band ISO Equalizer + Preamp
+        GlassSurface(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const Text('Preamp', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
+                  Expanded(
+                    child: Slider(
+                      min: -15,
+                      max: 15,
+                      value: widget.preamp,
+                      activeColor: cs.primary,
+                      inactiveColor: Colors.white.withValues(alpha: 0.08),
+                      onChanged: widget.onPreampChanged,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 56,
+                    child: Text(
+                      '${widget.preamp >= 0 ? '+' : ''}${widget.preamp.toStringAsFixed(1)} dB',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              SizedBox(
+                height: 175,
+                child: Row(
+                  children: List.generate(10, (i) {
+                    return Expanded(
+                      child: Column(
+                        children: [
+                          Text(widget.bands[i].toStringAsFixed(0), style: const TextStyle(fontSize: 10, color: SwTheme.textSecondary)),
+                          Expanded(
+                            child: RotatedBox(
+                              quarterTurns: 3,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                                ),
+                                child: Slider(
+                                  min: -15,
+                                  max: 15,
+                                  value: widget.bands[i],
+                                  activeColor: cs.primary,
+                                  inactiveColor: Colors.white.withValues(alpha: 0.08),
+                                  onChanged: (v) => widget.onBandChanged(i, v),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Text(kEqBandLabels[i], style: const TextStyle(fontSize: 10, color: SwTheme.textMuted)),
+                        ],
+                      ),
+                    );
+                  }),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Bass, Treble, Volume Knobs + Reset Button + Limit Switch
+        GlassSurface(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const Text('Tone & Output', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  SubtleSpringTap(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      if (widget.onResetToneAndVolume != null) {
+                        widget.onResetToneAndVolume!();
+                      } else {
+                        widget.onBassChanged(50.0);
+                        widget.onTrebleChanged(50.0);
+                        widget.onVolumeChanged(75.0);
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: SwTheme.surfaceGlass,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.refresh_rounded, size: 13, color: SwTheme.textSecondary),
+                          SizedBox(width: 4),
+                          Text('Reset', style: TextStyle(fontSize: 11.5, color: SwTheme.textSecondary, fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Switch(
+                    value: widget.toneEnabled,
+                    activeColor: cs.primary,
+                    onChanged: widget.onToneEnabledChanged,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  RotaryKnob(
+                    label: 'Bass',
+                    value: widget.bass,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 50,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: widget.onBassChanged,
+                  ),
+                  RotaryKnob(
+                    label: 'Treble',
+                    value: widget.treble,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 50,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: widget.onTrebleChanged,
+                  ),
+                  RotaryKnob(
+                    label: 'Volume',
+                    value: widget.volumePercent,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 75,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: widget.onVolumeChanged,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Limit (Anti-Clipping)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                subtitle: Text(
+                  'Threshold ${widget.limiterThreshold.toStringAsFixed(1)} dB',
+                  style: const TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
+                ),
+                value: widget.limiterEnabled,
+                activeColor: cs.primary,
+                onChanged: widget.onLimiterEnabledChanged,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDecksAndFxPage(ColorScheme cs) {
+    return ListView(
+      key: const ValueKey('eq_page_1'),
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 175),
+      children: [
+        // 1. Master Deck: Balance, Virtualization (Echoic/Angelic), Tempo
+        GlassSurface(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('MASTER DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                  Switch(
+                    value: widget.soundstageEnabled,
+                    activeColor: cs.primary,
+                    onChanged: widget.onSoundstageEnabledChanged,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  RotaryKnob(
+                    label: 'Balance',
+                    value: widget.balance,
+                    min: -100,
+                    max: 100,
+                    defaultValue: 0,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => v.abs() < 2 ? 'Center' : (v < 0 ? 'L${(-v).round()}' : 'R${v.round()}'),
+                    onChanged: widget.onBalanceChanged,
+                  ),
+                  RotaryKnob(
+                    label: 'Virtualize',
+                    value: widget.virtualization,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 0,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: (v) => widget.onVirtualizationChanged?.call(v),
+                  ),
+                  RotaryKnob(
+                    label: 'Tempo',
+                    value: widget.tempo,
+                    min: 0.5,
+                    max: 2.0,
+                    defaultValue: 1.0,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.toStringAsFixed(2)}x',
+                    onChanged: (v) => widget.onTempoChanged?.call(v),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 2. Reverb Deck: 6 Main Knobs for Reverb & Echo
+        GlassSurface(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('REVERB DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                  Switch(
+                    value: widget.reverbEnabled,
+                    activeColor: cs.primary,
+                    onChanged: widget.onReverbEnabledChanged,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  RotaryKnob(
+                    label: 'Room Size',
+                    value: widget.reverbRoom,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 45,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: widget.onReverbRoomChanged,
+                  ),
+                  RotaryKnob(
+                    label: 'Damping',
+                    value: widget.reverbDamping,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 40,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: widget.onReverbDampingChanged,
+                  ),
+                  RotaryKnob(
+                    label: 'Pre-Delay',
+                    value: widget.reverbPreDelay,
+                    min: 0,
+                    max: 150,
+                    defaultValue: 18,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}ms',
+                    onChanged: (v) => widget.onReverbPreDelayChanged?.call(v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  RotaryKnob(
+                    label: 'Width',
+                    value: widget.reverbWidth,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 75,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: (v) => widget.onReverbWidthChanged?.call(v),
+                  ),
+                  RotaryKnob(
+                    label: 'Echo Decay',
+                    value: widget.reverbEchoDecay,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 30,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: (v) => widget.onReverbEchoDecayChanged?.call(v),
+                  ),
+                  RotaryKnob(
+                    label: 'Wet Mix',
+                    value: widget.reverbMix,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 22,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: widget.onReverbMixChanged,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 3. Advanced Deck: 3D Rotation, Pitch, Loudness
+        GlassSurface(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ADVANCED DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  RotaryKnob(
+                    label: '3D Rotate',
+                    value: widget.rotation3d,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 0,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: (v) => widget.onRotation3dChanged?.call(v),
+                  ),
+                  RotaryKnob(
+                    label: 'Pitch',
+                    value: widget.pitchSemitones,
+                    min: -12,
+                    max: 12,
+                    defaultValue: 0,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v >= 0 ? '+' : ''}${v.toStringAsFixed(1)}st',
+                    onChanged: (v) => widget.onPitchChanged?.call(v),
+                  ),
+                  RotaryKnob(
+                    label: 'Loudness',
+                    value: widget.loudness,
+                    min: 0,
+                    max: 100,
+                    defaultValue: 0,
+                    colorfulArcs: widget.colorfulKnobs,
+                    valueLabel: (v) => '${v.round()}%',
+                    onChanged: (v) => widget.onLoudnessChanged?.call(v),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 4. Sound Boost & Sound Optimize Toggles + Live Signal
+        GlassSurface(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('SOUND ENHANCEMENT', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Sound Boost', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                subtitle: const Text(
+                  'Clean upward gain with soft-saturation protection (no clipping)',
+                  style: TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
+                ),
+                value: widget.soundBoost,
+                activeColor: cs.primary,
+                onChanged: (v) => widget.onSoundBoostChanged?.call(v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Sound Optimize', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                subtitle: const Text(
+                  'Sub-sonic rumble cut, anti-mud balance & air clarity polish',
+                  style: TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
+                ),
+                value: widget.soundOptimize,
+                activeColor: cs.primary,
+                onChanged: (v) => widget.onSoundOptimizeChanged?.call(v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Mono Mix', style: TextStyle(fontSize: 14)),
+                value: widget.monoEnabled,
+                activeColor: cs.primary,
+                onChanged: widget.onMonoChanged,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Global System DSP', style: TextStyle(fontSize: 14)),
+                value: widget.globalDsp,
+                activeColor: cs.primary,
+                onChanged: widget.onGlobalDspChanged,
+              ),
+            ],
           ),
         ),
       ],

@@ -152,17 +152,19 @@ class _SeekPainter extends CustomPainter {
     final beat = _beatEnergy();
     final liveSpec = isPlaying ? _sampleSpectrum((t * 1.35 + animPhase * 0.08) % 1.0) : 0.0;
     final travel = isPlaying ? animPhase * 4.2 : 0.0;
-    final beatPulse = 1.0 + beat * 0.75;
-    // Smooth organic soundwave: low-frequency carrier + varied mid/high harmonics (no repetitive zigzag)
+    final beatPulse = 1.0 + beat * 0.55;
+    // Smooth organic soundwave: low-frequency carrier + varied mid/high harmonics (clamped safely)
     final wave = math.sin(t * math.pi * 8.0 - travel) * 0.54 +
         math.sin(t * math.pi * 17.0 + travel * 0.7) * 0.30 +
         math.cos(t * math.pi * 29.0 - travel * 1.2) * 0.16;
-    final energy = (env * 0.85 + liveSpec * (t <= progress ? 0.65 : 0.25)) * beatPulse;
-    return midY + wave * energy.clamp(0.05, 1.45) * maxAmp;
+    final energy = ((env * 0.82 + liveSpec * (t <= progress ? 0.52 : 0.22)) * beatPulse).clamp(0.05, 1.0);
+    return (midY + wave * energy * maxAmp).clamp(midY - maxAmp, midY + maxAmp);
   }
 
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
     switch (style) {
       case SeekbarStyle.ecg:
         _paintEcg(canvas, size);
@@ -177,12 +179,13 @@ class _SeekPainter extends CustomPainter {
       case SeekbarStyle.normal:
         _paintNormal(canvas, size);
     }
+    canvas.restore();
   }
 
   void _paintEcg(Canvas canvas, Size size) {
     final midY = size.height / 2;
     final splitX = size.width * progress;
-    final maxAmp = size.height * 0.38;
+    final maxAmp = (size.height / 2 - 7.0).clamp(4.0, 17.0);
     final beat = _beatEnergy();
     const steps = 160;
 
@@ -301,10 +304,11 @@ class _SeekPainter extends CustomPainter {
       final x = centerX + localT * (size.width - centerX);
       final globalT = x / size.width;
       final bar = _sampleBar(globalT);
-      final spec = isPlaying ? _sampleSpectrum((localT * 1.4) % 1.0) * 0.45 : 0.0;
+      final spec = isPlaying ? _sampleSpectrum((localT * 1.4) % 1.0) * 0.38 : 0.0;
       final ramp = (localT * 4.0).clamp(0.0, 1.0); // smooth emerge right out of center bar
       final flow = math.sin(x * 0.12 - animPhase * 3.5);
-      final y = midY + flow * (bar + spec) * (size.height * 0.40) * ramp;
+      final safeAmp = (size.height / 2 - 7.0).clamp(4.0, 17.0);
+      final y = midY + flow * (bar + spec).clamp(0.0, 1.0) * safeAmp * ramp;
       if (i == 0) {
         rightWave.moveTo(x, midY);
       } else {
@@ -348,9 +352,10 @@ class _SeekPainter extends CustomPainter {
     if (splitX > centerX) {
       final localT = (splitX - centerX) / (size.width - centerX);
       final bar = _sampleBar(progress);
-      final spec = isPlaying ? _sampleSpectrum((localT * 1.4) % 1.0) * 0.45 : 0.0;
+      final spec = isPlaying ? _sampleSpectrum((localT * 1.4) % 1.0) * 0.38 : 0.0;
       final ramp = (localT * 4.0).clamp(0.0, 1.0);
-      dotY = midY + math.sin(splitX * 0.12 - animPhase * 3.5) * (bar + spec) * (size.height * 0.40) * ramp;
+      final safeAmp = (size.height / 2 - 7.0).clamp(4.0, 17.0);
+      dotY = midY + math.sin(splitX * 0.12 - animPhase * 3.5) * (bar + spec).clamp(0.0, 1.0) * safeAmp * ramp;
     }
     canvas.drawCircle(Offset(splitX, dotY), scrubbing ? 7.0 : 5.0, Paint()..color = Colors.white);
   }

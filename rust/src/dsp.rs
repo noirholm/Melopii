@@ -85,6 +85,22 @@ impl BiquadCoeffs {
         Self { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
     }
 
+    fn high_pass(sample_rate: f64, freq: f64, q: f64) -> Self {
+        if freq <= 1.0 || freq >= sample_rate * 0.49 {
+            return Self::default();
+        }
+        let w0 = 2.0 * PI * freq / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let b0 = (1.0 + cos_w0) * 0.5;
+        let b1 = -(1.0 + cos_w0);
+        let b2 = (1.0 + cos_w0) * 0.5;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha;
+        Self { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+    }
+
     #[inline(always)]
     fn process(&self, s: &mut BiquadState, x: f64) -> f64 {
         let y = self.b0 * x + self.b1 * s.x1 + self.b2 * s.x2 - self.a1 * s.y1 - self.a2 * s.y2;
@@ -119,6 +135,42 @@ impl CombFilter {
     }
 }
 
+struct DelayLine {
+    buf: Vec<f32>,
+    idx: usize,
+}
+
+impl DelayLine {
+    fn new(len: usize) -> Self {
+        Self { buf: vec![0.0; len.max(2)], idx: 0 }
+    }
+    #[inline(always)]
+    fn write_and_read(&mut self, input: f32, delay_samples: usize) -> f32 {
+        let len = self.buf.len();
+        let d = delay_samples.min(len - 1);
+        let read_idx = (self.idx + len - d) % len;
+        let out = self.buf[read_idx];
+        self.buf[self.idx] = input;
+        self.idx = (self.idx + 1) % len;
+        out
+    }
+    #[inline(always)]
+    fn read_frac(&self, delay_samples: f32) -> f32 {
+        let len = self.buf.len();
+        let d = delay_samples.clamp(0.0, (len - 2) as f32);
+        let d0 = d.floor() as usize;
+        let frac = d - d0 as f32;
+        let i0 = (self.idx + len - d0) % len;
+        let i1 = (self.idx + len - d0 - 1) % len;
+        self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac
+    }
+    #[inline(always)]
+    fn push(&mut self, input: f32) {
+        self.buf[self.idx] = input;
+        self.idx = (self.idx + 1) % self.buf.len();
+    }
+}
+
 pub struct DspPipeline {
     sample_rate: f64,
     pub master_enabled: bool,
@@ -130,13 +182,22 @@ pub struct DspPipeline {
     pub balance_knob: f32,
     pub soundstage_enabled: bool,
     pub stereo_width: f32,
+    pub virtualization: f32,   // 0..100 (echoic/angelic)
     pub limiter_enabled: bool,
     pub limiter_threshold_db: f32,
     pub limiter_ratio: f32,
     pub reverb_enabled: bool,
     pub reverb_room_size: f32, // 0..100
     pub reverb_damping: f32,   // 0..100
+    pub reverb_pre_delay: f32, // 0..150 ms
+    pub reverb_width: f32,     // 0..100
+    pub reverb_echo_decay: f32,// 0..100
     pub reverb_mix: f32,       // 0..100
+    pub rotation_3d: f32,      // 0..100
+    pub pitch_semitones: f32,  // -12..+12
+    pub loudness: f32,         // 0..100
+    pub sound_boost: bool,
+    pub sound_optimize: bool,
     pub mono_enabled: bool,
 
     eq_coeffs: [BiquadCoeffs; BAND_COUNT],
@@ -148,8 +209,36 @@ pub struct DspPipeline {
     bass_state_r: BiquadState,
     treble_state_l: BiquadState,
     treble_state_r: BiquadState,
+    loud_low_coeffs: BiquadCoeffs,
+    loud_high_coeffs: BiquadCoeffs,
+    loud_low_l: BiquadState,
+    loud_low_r: BiquadState,
+    loud_high_l: BiquadState,
+    loud_high_r: BiquadState,
+    opt_hpf_coeffs: BiquadCoeffs,
+    opt_mud_coeffs: BiquadCoeffs,
+    opt_air_coeffs: BiquadCoeffs,
+    opt_hpf_l: BiquadState,
+    opt_hpf_r: BiquadState,
+    opt_mud_l: BiquadState,
+    opt_mud_r: BiquadState,
+    opt_air_l: BiquadState,
+    opt_air_r: BiquadState,
     reverb_combs_l: [CombFilter; 4],
     reverb_combs_r: [CombFilter; 4],
+    reverb_predelay_l: DelayLine,
+    reverb_predelay_r: DelayLine,
+    echo_l: DelayLine,
+    echo_r: DelayLine,
+    virt_l: DelayLine,
+    virt_r: DelayLine,
+    virt_phase: f64,
+    rot_l: DelayLine,
+    rot_r: DelayLine,
+    rot_phase: f64,
+    pitch_buf_l: DelayLine,
+    pitch_buf_r: DelayLine,
+    pitch_phase: f32,
     limiter_env: f64,
     pub peak_l: f32,
     pub peak_r: f32,
@@ -171,13 +260,22 @@ impl DspPipeline {
             balance_knob: 0.0,
             soundstage_enabled: true,
             stereo_width: 500.0,
+            virtualization: 0.0,
             limiter_enabled: true,
             limiter_threshold_db: -1.0,
             limiter_ratio: 4.0,
             reverb_enabled: false,
             reverb_room_size: 45.0,
             reverb_damping: 40.0,
+            reverb_pre_delay: 18.0,
+            reverb_width: 75.0,
+            reverb_echo_decay: 30.0,
             reverb_mix: 22.0,
+            rotation_3d: 0.0,
+            pitch_semitones: 0.0,
+            loudness: 0.0,
+            sound_boost: false,
+            sound_optimize: false,
             mono_enabled: false,
             eq_coeffs: [BiquadCoeffs::default(); BAND_COUNT],
             eq_state_l: [BiquadState::default(); BAND_COUNT],
@@ -188,6 +286,21 @@ impl DspPipeline {
             bass_state_r: BiquadState::default(),
             treble_state_l: BiquadState::default(),
             treble_state_r: BiquadState::default(),
+            loud_low_coeffs: BiquadCoeffs::default(),
+            loud_high_coeffs: BiquadCoeffs::default(),
+            loud_low_l: BiquadState::default(),
+            loud_low_r: BiquadState::default(),
+            loud_high_l: BiquadState::default(),
+            loud_high_r: BiquadState::default(),
+            opt_hpf_coeffs: BiquadCoeffs::default(),
+            opt_mud_coeffs: BiquadCoeffs::default(),
+            opt_air_coeffs: BiquadCoeffs::default(),
+            opt_hpf_l: BiquadState::default(),
+            opt_hpf_r: BiquadState::default(),
+            opt_mud_l: BiquadState::default(),
+            opt_mud_r: BiquadState::default(),
+            opt_air_l: BiquadState::default(),
+            opt_air_r: BiquadState::default(),
             reverb_combs_l: [
                 CombFilter::new(1116),
                 CombFilter::new(1188),
@@ -200,6 +313,19 @@ impl DspPipeline {
                 CombFilter::new(1300),
                 CombFilter::new(1379),
             ],
+            reverb_predelay_l: DelayLine::new(8192),
+            reverb_predelay_r: DelayLine::new(8192),
+            echo_l: DelayLine::new(16384),
+            echo_r: DelayLine::new(20480),
+            virt_l: DelayLine::new(4096),
+            virt_r: DelayLine::new(4096),
+            virt_phase: 0.0,
+            rot_l: DelayLine::new(256),
+            rot_r: DelayLine::new(256),
+            rot_phase: 0.0,
+            pitch_buf_l: DelayLine::new(4096),
+            pitch_buf_r: DelayLine::new(4096),
+            pitch_phase: 0.0,
             limiter_env: 1.0,
             peak_l: 0.0,
             peak_r: 0.0,
@@ -232,6 +358,14 @@ impl DspPipeline {
         let treble_db = ((self.treble_knob - 50.0) / 50.0 * 9.0) as f64;
         self.bass_coeffs = BiquadCoeffs::low_shelf(self.sample_rate, 100.0, bass_db);
         self.treble_coeffs = BiquadCoeffs::high_shelf(self.sample_rate, 8000.0, treble_db);
+
+        let loud_norm = (self.loudness.clamp(0.0, 100.0) / 100.0) as f64;
+        self.loud_low_coeffs = BiquadCoeffs::low_shelf(self.sample_rate, 85.0, loud_norm * 5.5);
+        self.loud_high_coeffs = BiquadCoeffs::high_shelf(self.sample_rate, 10000.0, loud_norm * 4.0);
+
+        self.opt_hpf_coeffs = BiquadCoeffs::high_pass(self.sample_rate, 28.0, 0.707);
+        self.opt_mud_coeffs = BiquadCoeffs::peaking(self.sample_rate, 260.0, 1.2, -1.5);
+        self.opt_air_coeffs = BiquadCoeffs::high_shelf(self.sample_rate, 9000.0, 2.0);
     }
 
     fn update_spectrum(&mut self) {
@@ -281,9 +415,22 @@ impl DspPipeline {
         };
         let thresh_lin = 10.0_f64.powf(self.limiter_threshold_db.clamp(-12.0, 0.0) as f64 / 20.0);
         let ratio = self.limiter_ratio.clamp(1.0, 8.0) as f64;
-        let rev_fb = 0.55 + (self.reverb_room_size.clamp(0.0, 100.0) / 100.0) * 0.36;
-        let rev_damp = (self.reverb_damping.clamp(0.0, 100.0) / 100.0) * 0.65;
-        let rev_mix = (self.reverb_mix.clamp(0.0, 100.0) / 100.0) * 0.55;
+        let rev_fb = 0.50 + (self.reverb_room_size.clamp(0.0, 100.0) / 100.0) * 0.42;
+        let rev_damp = (self.reverb_damping.clamp(0.0, 100.0) / 100.0) * 0.70;
+        let rev_pre_samples = ((self.reverb_pre_delay.clamp(0.0, 150.0) / 1000.0) * self.sample_rate as f32) as usize;
+        let rev_width = (self.reverb_width.clamp(0.0, 100.0) / 100.0) as f64;
+        let echo_fb = (self.reverb_echo_decay.clamp(0.0, 100.0) / 100.0) * 0.62;
+        let rev_mix = (self.reverb_mix.clamp(0.0, 100.0) / 100.0) * 0.60;
+        let virt_amt = (self.virtualization.clamp(0.0, 100.0) / 100.0) as f64;
+        let rot_amt = (self.rotation_3d.clamp(0.0, 100.0) / 100.0) as f64;
+        let loud_amt = (self.loudness.clamp(0.0, 100.0) / 100.0) as f64;
+        let loud_gain = 1.0 + loud_amt * 0.55;
+        let pitch_st = self.pitch_semitones.clamp(-12.0, 12.0);
+        let pitch_active = pitch_st.abs() > 0.05;
+        let pitch_ratio = 2.0_f32.powf(pitch_st / 12.0);
+        let sr_f = self.sample_rate.max(8000.0);
+        let echo_tap_l = ((0.165 * sr_f) as usize).min(16380);
+        let echo_tap_r = ((0.245 * sr_f) as usize).min(20470);
 
         let mut max_l = 0.0_f32;
         let mut max_r = 0.0_f32;
@@ -292,9 +439,33 @@ impl DspPipeline {
             let mut l = frame[0] as f64 * preamp;
             let mut r = frame[1] as f64 * preamp;
 
+            if pitch_active {
+                self.pitch_buf_l.push(l as f32);
+                self.pitch_buf_r.push(r as f32);
+                let win = 2048.0_f32;
+                self.pitch_phase = (self.pitch_phase + (1.0 - pitch_ratio) / win).rem_euclid(1.0);
+                let p1 = self.pitch_phase;
+                let p2 = (p1 + 0.5).rem_euclid(1.0);
+                let w1 = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * p1).cos();
+                let w2 = 1.0 - w1;
+                let d1 = 16.0 + p1 * win;
+                let d2 = 16.0 + p2 * win;
+                l = (self.pitch_buf_l.read_frac(d1) * w1 + self.pitch_buf_l.read_frac(d2) * w2) as f64;
+                r = (self.pitch_buf_r.read_frac(d1) * w1 + self.pitch_buf_r.read_frac(d2) * w2) as f64;
+            }
+
             for i in 0..BAND_COUNT {
                 l = self.eq_coeffs[i].process(&mut self.eq_state_l[i], l);
                 r = self.eq_coeffs[i].process(&mut self.eq_state_r[i], r);
+            }
+
+            if self.sound_optimize {
+                l = self.opt_hpf_coeffs.process(&mut self.opt_hpf_l, l);
+                r = self.opt_hpf_coeffs.process(&mut self.opt_hpf_r, r);
+                l = self.opt_mud_coeffs.process(&mut self.opt_mud_l, l);
+                r = self.opt_mud_coeffs.process(&mut self.opt_mud_r, r);
+                l = self.opt_air_coeffs.process(&mut self.opt_air_l, l);
+                r = self.opt_air_coeffs.process(&mut self.opt_air_r, r);
             }
 
             if self.tone_enabled {
@@ -306,6 +477,15 @@ impl DspPipeline {
                 r *= gain_r;
             }
 
+            if loud_amt > 0.005 {
+                l = self.loud_low_coeffs.process(&mut self.loud_low_l, l);
+                r = self.loud_low_coeffs.process(&mut self.loud_low_r, r);
+                l = self.loud_high_coeffs.process(&mut self.loud_high_l, l);
+                r = self.loud_high_coeffs.process(&mut self.loud_high_r, r);
+                l *= loud_gain;
+                r *= loud_gain;
+            }
+
             if (width - 1.0).abs() > 0.01 {
                 let mid = 0.5 * (l + r);
                 let side = 0.5 * (l - r) * width;
@@ -313,17 +493,72 @@ impl DspPipeline {
                 r = mid - side;
             }
 
-            if self.reverb_enabled && rev_mix > 0.005 {
-                let in_l = l as f32 * 0.25;
-                let in_r = r as f32 * 0.25;
+            // Echoic / Angelic Virtualizer (decorrelated early reflections + subtle LFO shimmer)
+            if virt_amt > 0.005 {
+                self.virt_phase += 2.0 * PI * 0.45 / sr_f;
+                if self.virt_phase > 2.0 * PI {
+                    self.virt_phase -= 2.0 * PI;
+                }
+                let mod_s = self.virt_phase.sin() as f32 * 24.0;
+                self.virt_l.push(l as f32);
+                self.virt_r.push(r as f32);
+                let early_l = self.virt_r.read_frac(320.0 + mod_s) * 0.48 + self.virt_l.read_frac(760.0 - mod_s) * 0.34;
+                let early_r = self.virt_l.read_frac(410.0 - mod_s) * 0.48 + self.virt_r.read_frac(890.0 + mod_s) * 0.34;
+                let mid = 0.5 * (l + r);
+                let side = 0.5 * (l - r) * (1.0 + virt_amt * 0.45);
+                l = (mid + side) * (1.0 - virt_amt * 0.14) + (early_l as f64) * virt_amt * 0.52;
+                r = (mid - side) * (1.0 - virt_amt * 0.14) + (early_r as f64) * virt_amt * 0.52;
+            }
+
+            // 6-Knob Reverb & Ping-Pong Echo
+            if self.reverb_enabled && (rev_mix > 0.005 || echo_fb > 0.01) {
+                let pre_l = self.reverb_predelay_l.write_and_read(l as f32, rev_pre_samples);
+                let pre_r = self.reverb_predelay_r.write_and_read(r as f32, rev_pre_samples);
+                let in_l = pre_l * 0.25;
+                let in_r = pre_r * 0.25;
                 let mut wet_l = 0.0_f32;
                 let mut wet_r = 0.0_f32;
                 for c in 0..4 {
                     wet_l += self.reverb_combs_l[c].process(in_l, rev_fb, rev_damp);
                     wet_r += self.reverb_combs_r[c].process(in_r, rev_fb, rev_damp);
                 }
-                l = l * (1.0 - rev_mix as f64 * 0.4) + (wet_l as f64) * rev_mix as f64;
-                r = r * (1.0 - rev_mix as f64 * 0.4) + (wet_r as f64) * rev_mix as f64;
+                if echo_fb > 0.01 {
+                    let e_r = self.echo_r.read_frac(echo_tap_r as f32);
+                    let e_l = self.echo_l.read_frac(echo_tap_l as f32);
+                    self.echo_l.push(pre_l * 0.35 + e_r * echo_fb);
+                    self.echo_r.push(pre_r * 0.35 + e_l * echo_fb);
+                    wet_l += e_l * 0.45;
+                    wet_r += e_r * 0.45;
+                }
+                let w_mid = 0.5 * (wet_l as f64 + wet_r as f64);
+                let w_side = 0.5 * (wet_l as f64 - wet_r as f64) * (0.4 + rev_width * 1.2);
+                let out_wl = w_mid + w_side;
+                let out_wr = w_mid - w_side;
+                l = l * (1.0 - rev_mix as f64 * 0.42) + out_wl * rev_mix as f64;
+                r = r * (1.0 - rev_mix as f64 * 0.42) + out_wr * rev_mix as f64;
+            }
+
+            // 3D Sound Rotation (smooth azimuth + ITD orbiting around listener)
+            if rot_amt > 0.005 {
+                let speed_hz = 0.14 + rot_amt * 1.25;
+                self.rot_phase += 2.0 * PI * speed_hz / sr_f;
+                if self.rot_phase > 2.0 * PI {
+                    self.rot_phase -= 2.0 * PI;
+                }
+                let pan = self.rot_phase.sin() * rot_amt; // -rot_amt .. +rot_amt
+                let depth = self.rot_phase.cos();
+                self.rot_l.push(l as f32);
+                self.rot_r.push(r as f32);
+                let itd_max = (sr_f * 0.00055) as f32; // ~0.55ms max ITD
+                let dl = if pan > 0.0 { (pan as f32) * itd_max } else { 0.0 };
+                let dr = if pan < 0.0 { (-pan as f32) * itd_max } else { 0.0 };
+                let rl = self.rot_l.read_frac(dl) as f64;
+                let rr = self.rot_r.read_frac(dr) as f64;
+                let g_l = 1.0 - pan.max(0.0) * 0.38;
+                let g_r = 1.0 - (-pan).max(0.0) * 0.38;
+                let cross = 0.14 * (1.0 - depth * 0.5) * rot_amt;
+                l = rl * g_l + rr * cross;
+                r = rr * g_r + rl * cross;
             }
 
             if self.mono_enabled {
@@ -332,16 +567,25 @@ impl DspPipeline {
                 r = m;
             }
 
-            if self.limiter_enabled {
+            // Clean Sound Boost (gentle upward loudness + smooth tanh soft-saturation, never clips)
+            if self.sound_boost {
+                let drive = 1.55;
+                let norm = 1.0 / drive.tanh();
+                l = (l * drive).tanh() * norm * 1.12;
+                r = (r * drive).tanh() * norm * 1.12;
+            }
+
+            if self.limiter_enabled || self.sound_boost {
+                let eff_thresh = if self.sound_boost { thresh_lin.min(0.94) } else { thresh_lin };
                 let peak = l.abs().max(r.abs());
-                let target_gain = if peak > thresh_lin && peak > 1e-9 {
-                    let over = peak / thresh_lin;
+                let target_gain = if peak > eff_thresh && peak > 1e-9 {
+                    let over = peak / eff_thresh;
                     let compressed = over.powf(1.0 / ratio);
-                    (thresh_lin * compressed) / peak
+                    (eff_thresh * compressed) / peak
                 } else {
                     1.0
                 };
-                let coeff = if target_gain < self.limiter_env { 0.08 } else { 0.002 };
+                let coeff = if target_gain < self.limiter_env { 0.10 } else { 0.002 };
                 self.limiter_env += coeff * (target_gain - self.limiter_env);
                 l *= self.limiter_env;
                 r *= self.limiter_env;

@@ -156,6 +156,47 @@ pub extern "C" fn sw_set_reverb(room_size: f32, damping: f32, mix: f32, enabled:
 }
 
 #[no_mangle]
+pub extern "C" fn sw_set_reverb_full(
+    room_size: f32,
+    damping: f32,
+    pre_delay: f32,
+    width: f32,
+    echo_decay: f32,
+    mix: f32,
+    enabled: bool,
+) {
+    let mut dsp = PLAYER.shared.dsp.lock();
+    dsp.reverb_room_size = room_size.clamp(0.0, 100.0);
+    dsp.reverb_damping = damping.clamp(0.0, 100.0);
+    dsp.reverb_pre_delay = pre_delay.clamp(0.0, 150.0);
+    dsp.reverb_width = width.clamp(0.0, 100.0);
+    dsp.reverb_echo_decay = echo_decay.clamp(0.0, 100.0);
+    dsp.reverb_mix = mix.clamp(0.0, 100.0);
+    dsp.reverb_enabled = enabled;
+}
+
+#[no_mangle]
+pub extern "C" fn sw_set_virtualization(amount: f32) {
+    PLAYER.shared.dsp.lock().virtualization = amount.clamp(0.0, 100.0);
+}
+
+#[no_mangle]
+pub extern "C" fn sw_set_advanced_fx(rotation_3d: f32, pitch_semitones: f32, loudness: f32) {
+    let mut dsp = PLAYER.shared.dsp.lock();
+    dsp.rotation_3d = rotation_3d.clamp(0.0, 100.0);
+    dsp.pitch_semitones = pitch_semitones.clamp(-12.0, 12.0);
+    dsp.loudness = loudness.clamp(0.0, 100.0);
+    dsp.recompute_filters();
+}
+
+#[no_mangle]
+pub extern "C" fn sw_set_sound_modes(sound_boost: bool, sound_optimize: bool) {
+    let mut dsp = PLAYER.shared.dsp.lock();
+    dsp.sound_boost = sound_boost;
+    dsp.sound_optimize = sound_optimize;
+}
+
+#[no_mangle]
 pub extern "C" fn sw_get_spectrum(out_bins: *mut f32, count: u32) {
     if out_bins.is_null() || count == 0 {
         return;

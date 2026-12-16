@@ -28,6 +28,7 @@ enum _CenterStageMode {
 class MorphingPlayerOverlay extends StatefulWidget {
   final double progress;
   final double miniBottom;
+  final Rect? morphOriginRect;
   final Map<String, dynamic>? currentTrack;
   final List<Map<String, dynamic>> queue;
   final int queueIndex;
@@ -80,6 +81,7 @@ class MorphingPlayerOverlay extends StatefulWidget {
     super.key,
     required this.progress,
     required this.miniBottom,
+    this.morphOriginRect,
     required this.currentTrack,
     required this.queue,
     required this.queueIndex,
@@ -325,11 +327,17 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final chromeVisFactor = _fsChromeHidden ? 0.0 : 1.0;
 
     const miniHeight = 62.0;
+    final origin = widget.morphOriginRect;
+    final useTileMorph = origin != null && p > 0.001;
     final marginH = lerpDouble(10.0, 0.0, easedP)!;
-    final sheetRadius = lerpDouble(22.0, 0.0, easedP)!;
-    final sheetBottom = lerpDouble(widget.miniBottom + 6.0, 0.0, easedP)!;
-    final sheetHeight = lerpDouble(miniHeight, size.height, easedP)!;
-    final sheetWidth = size.width - marginH * 2;
+    final sheetRadius = useTileMorph ? lerpDouble(18.0, 0.0, easedP)! : lerpDouble(22.0, 0.0, easedP)!;
+    final sheetLeft = useTileMorph ? lerpDouble(origin.left, 0.0, easedP)! : marginH;
+    final sheetWidth = useTileMorph ? lerpDouble(origin.width, size.width, easedP)! : (size.width - marginH * 2);
+    final sheetHeight = useTileMorph ? lerpDouble(origin.height, size.height, easedP)! : lerpDouble(miniHeight, size.height, easedP)!;
+    final sheetBottom = useTileMorph
+        ? lerpDouble(size.height - origin.bottom, 0.0, easedP)!
+        : lerpDouble(widget.miniBottom + 6.0, 0.0, easedP)!;
+    final tileMorphOpacity = useTileMorph ? Curves.easeOut.transform((p * 3.2).clamp(0.0, 1.0)) : 1.0;
 
     return AnimatedBuilder(
       animation: _discMorphCtrl,
@@ -368,12 +376,73 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final showFullScreenVis = widget.visEnabled && widget.visMode == VisMode.fullScreen && _fsChromeHidden && p > 0.85;
     final lyricsActive = _stageMode == _CenterStageMode.lyrics && p > 0.85;
 
-    return Positioned(
-      left: marginH,
-      right: marginH,
-      bottom: sheetBottom,
-      height: sheetHeight,
-      child: GestureDetector(
+    return Stack(
+      children: [
+        if (useTileMorph && miniOpacity > 0.01)
+          Positioned(
+            left: 10.0,
+            right: 10.0,
+            bottom: widget.miniBottom + 6.0 - (1.0 - miniOpacity) * 26.0,
+            height: miniHeight,
+            child: Opacity(
+              opacity: miniOpacity,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onExpand,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(22),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Color.alphaBlend(cs.primary.withValues(alpha: 0.14), const Color(0xFF14141D)),
+                          const Color(0xFF121219),
+                        ],
+                      ),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(isDiskMode ? miniArtSize / 2 : 14),
+                          child: SizedBox(
+                            width: miniArtSize,
+                            height: miniArtSize,
+                            child: widget.albumArt != null
+                                ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
+                                : Icon(Icons.music_note_rounded, color: cs.primary),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                              Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(widget.telemetry.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: SwTheme.textPrimary),
+                          onPressed: widget.onPlayPause,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Positioned(
+          left: sheetLeft,
+          width: sheetWidth,
+          bottom: sheetBottom,
+          height: sheetHeight,
+          child: Opacity(
+            opacity: tileMorphOpacity,
+            child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: () {
           if (showFullScreenVis) {
@@ -456,7 +525,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                   ),
 
                 // Mini-Player Content (slides up & fades in from bottom nav like Poweramp)
-                if (miniOpacity > 0.01)
+                if (!useTileMorph && miniOpacity > 0.01)
                   Opacity(
                     opacity: miniOpacity,
                     child: Transform.translate(
@@ -1078,6 +1147,9 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
           ),
         ),
       ),
+    ),
+    ),
+    ],
     );
       },
     );
