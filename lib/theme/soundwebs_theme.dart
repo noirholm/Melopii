@@ -112,9 +112,9 @@ class _SubtleSpringTapState extends State<SubtleSpringTap>
   }
 
   void _to(double target) {
-    // Critically-damped / subtle jelly (dampingRatio ~0.88, no jitter)
+    // Smooth cute spring with subtle jelly bounce
     final sim = SpringSimulation(
-      const SpringDescription(mass: 1.0, stiffness: 500.0, damping: 38.0),
+      const SpringDescription(mass: 1.0, stiffness: 460.0, damping: 30.0),
       _ctrl.value,
       target,
       0.0,

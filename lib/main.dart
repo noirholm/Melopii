@@ -1336,60 +1336,6 @@ class _MelopiiShellState extends State<MelopiiShell>
     );
   }
 
-  void _openTrackMenu(Map<String, dynamic> track) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.playlist_play_rounded),
-              title: const Text('Play Next'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _handleTrackAction(track, 'play_next');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.queue_music_rounded),
-              title: const Text('Add to Queue'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _handleTrackAction(track, 'add_queue');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.playlist_add_rounded),
-              title: const Text('Add to Playlist'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _addToPlaylistDialog(track);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.lyrics_outlined),
-              title: const Text('View Lyrics'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openLyricsSheet(track);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.info_outline_rounded),
-              title: const Text('Track & Audio Info'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openAudioInfoSheet();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   void _handleTrackAction(Map<String, dynamic> track, String action) {
     switch (action) {
       case 'play_next':

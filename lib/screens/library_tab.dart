@@ -827,22 +827,23 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
               child: Row(
                 children: [
                   Container(
-                    width: 44,
-                    height: 44,
+                    width: 46,
+                    height: 46,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: tint.withValues(alpha: 0.24),
+                      color: tint.withValues(alpha: 0.22),
+                      boxShadow: [BoxShadow(color: tint.withValues(alpha: 0.16), blurRadius: 12)],
                     ),
-                    child: Icon(icon, size: 22, color: tint.withValues(alpha: 0.95)),
+                    child: Icon(icon, size: 24, color: tint.withValues(alpha: 0.98)),
                   ),
                   const SizedBox(width: 18),
                   Expanded(
                     child: Text(
                       label,
                       style: const TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.2,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
                         color: SwTheme.textPrimary,
                       ),
                     ),
@@ -921,6 +922,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
         itemBuilder: (_, i) {
           final t = tracks[i];
           final path = t['path'] as String? ?? '';
+          final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
           final isCur = path == widget.currentPath;
           final selected = _selectedPaths.contains(path);
           return SubtleSpringTap(
@@ -948,7 +950,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                           child: Stack(
                             alignment: Alignment.center,
                             children: [
-                              _buildArtWithOptionalDisc(path, 140, 14, isCur, cs),
+                              _buildArtWithOptionalDisc(artKey, 140, 14, isCur, cs),
                               if (_selectionMode)
                                 Positioned(
                                   top: 6,
@@ -993,6 +995,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       itemBuilder: (_, i) {
         final t = tracks[i];
         final path = t['path'] as String? ?? '';
+        final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
         final isCur = path == widget.currentPath;
         final selected = _selectedPaths.contains(path);
         return Padding(
@@ -1013,7 +1016,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
-                          _buildArtWithOptionalDisc(path, 44, 12, isCur, cs),
+                          _buildArtWithOptionalDisc(artKey, 44, 12, isCur, cs),
                           if (_selectionMode)
                             Container(
                               width: 44,
