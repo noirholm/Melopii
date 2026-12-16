@@ -45,7 +45,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var autoEqHelper: AutoEqHelper
     private lateinit var visPackHelper: VisPackHelper
     private lateinit var onlineMusicHelper: OnlineMusicHelper
-    private val globalDspHelper = GlobalDspHelper()
+    private val globalDspHelper = GlobalDspHelper.instance
     private var pendingLyricsResult: MethodChannel.Result? = null
     private val REQ_PICK_LYRICS = 7001
 
@@ -299,6 +299,14 @@ class MainActivity : FlutterActivity() {
                     val loud = call.argument<Int>("loudnessMb") ?: 0
                     val reverbPreset = call.argument<Int>("reverbPreset") ?: 0
                     globalDspHelper.applyGlobal(enabled, bands, bass, virt, loud, reverbPreset)
+                    getSharedPreferences("melopii_widget", Context.MODE_PRIVATE).edit()
+                        .putBoolean("global_fx_enabled", enabled)
+                        .putString("global_bands", JSONArray(bands).toString())
+                        .putInt("global_bass", bass)
+                        .putInt("global_virt", virt)
+                        .putInt("global_loud", loud)
+                        .putInt("global_rev", reverbPreset)
+                        .apply()
                     result.success(true)
                 }
                 "isLauncherIconVisible" -> {

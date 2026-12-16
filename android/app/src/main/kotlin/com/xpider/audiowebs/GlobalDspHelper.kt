@@ -15,6 +15,10 @@ import android.media.audiofx.Virtualizer
 import android.os.Build
 
 class GlobalDspHelper {
+    companion object {
+        val instance: GlobalDspHelper by lazy { GlobalDspHelper() }
+    }
+
     private var dp: DynamicsProcessing? = null
     private var eq: Equalizer? = null
     private var bassBoost: BassBoost? = null

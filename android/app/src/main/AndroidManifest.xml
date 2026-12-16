@@ -62,7 +62,7 @@
 
         <service
             android:name=".tile.AudioWebsTileService"
-            android:label="Melopii"
+            android:label="Melopii FX"
             android:icon="@drawable/ic_tile_audiowebs"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">
