@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../theme/soundwebs_theme.dart';
 
 class RotaryKnob extends StatefulWidget {
@@ -32,6 +33,7 @@ class RotaryKnob extends StatefulWidget {
 
 class _RotaryKnobState extends State<RotaryKnob> {
   double? _lastAngle;
+  bool _atDetent = false;
 
   double _angleAt(Offset pos) {
     final c = widget.size / 2;
@@ -64,11 +66,27 @@ class _RotaryKnobState extends State<RotaryKnob> {
               // Full 270-degree sweep (1.5 * pi) + smooth sensitivity
               deltaRatio = da / (math.pi * 1.5);
             }
-            final next = (widget.value + deltaRatio * (widget.max - widget.min)).clamp(widget.min, widget.max);
+            var next = (widget.value + deltaRatio * (widget.max - widget.min)).clamp(widget.min, widget.max);
+            final tol = (widget.max - widget.min) * 0.015;
+            if ((next - widget.defaultValue).abs() <= tol) {
+              next = widget.defaultValue;
+              if (!_atDetent) {
+                HapticFeedback.selectionClick();
+                _atDetent = true;
+              }
+            } else {
+              _atDetent = false;
+            }
             widget.onChanged(next);
           },
-          onPanEnd: (_) => _lastAngle = null,
-          onDoubleTap: () => widget.onChanged(widget.defaultValue),
+          onPanEnd: (_) {
+            _lastAngle = null;
+            _atDetent = false;
+          },
+          onDoubleTap: () {
+            HapticFeedback.selectionClick();
+            widget.onChanged(widget.defaultValue);
+          },
           child: SizedBox(
             width: widget.size,
             height: widget.size,

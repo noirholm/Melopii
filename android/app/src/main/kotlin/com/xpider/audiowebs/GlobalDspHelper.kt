@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
@@ -12,11 +13,16 @@ import android.media.audiofx.Virtualizer
 import android.os.Build
 
 class GlobalDspHelper {
+    private var dp: DynamicsProcessing? = null
     private var eq: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudness: LoudnessEnhancer? = null
     private var reverb: PresetReverb? = null
+
+    private val isoFreqs = floatArrayOf(
+        31.25f, 62.5f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
+    )
 
     fun applyGlobal(
         enabled: Boolean,
@@ -30,43 +36,83 @@ class GlobalDspHelper {
             release()
             return
         }
-        try {
-            if (eq == null) eq = Equalizer(0, 0)
-            eq?.apply {
-                this.enabled = true
-                val numBands = numberOfBands.toInt()
-                val range = bandLevelRange
-                val minMb = range[0].toInt()
-                val maxMb = range[1].toInt()
-                for (b in 0 until numBands) {
-                    val idx = ((b.toFloat() / numBands.coerceAtLeast(1)) * bandsDb.size).toInt().coerceIn(0, bandsDb.size - 1)
-                    val targetMb = (bandsDb[idx] * 100.0).toInt().coerceIn(minMb, maxMb)
-                    setBandLevel(b.toShort(), targetMb.toShort())
-                }
-            }
-        } catch (_: Exception) {}
 
-        try {
-            if (bassBoost == null) bassBoost = BassBoost(0, 0)
-            bassBoost?.apply {
-                this.enabled = bassStrength > 0
-                if (strengthSupported) setStrength(bassStrength.coerceIn(0, 1000).toShort())
+        var usedDp = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                if (dp == null) {
+                    val cfg = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        1,
+                        true,
+                        10,
+                        false,
+                        0,
+                        false,
+                        0,
+                        true
+                    ).build()
+                    dp = DynamicsProcessing(0, 0, cfg).apply { this.enabled = true }
+                }
+                dp?.let { proc ->
+                    proc.enabled = true
+                    val eqStage = DynamicsProcessing.Eq(true, true, 10)
+                    for (i in 0 until 10) {
+                        val db = bandsDb.getOrElse(i) { 0.0 }.toFloat().coerceIn(-15f, 15f)
+                        val bassExtra = if (i <= 1) (bassStrength / 1000f) * 4.5f else 0f
+                        eqStage.setBand(i, DynamicsProcessing.EqBand(true, isoFreqs[i], (db + bassExtra).coerceIn(-15f, 15f)))
+                    }
+                    proc.setPreEqAllChannelsTo(eqStage)
+                    val postGain = (loudnessMb / 100.0f).coerceIn(0f, 10f)
+                    val lim = DynamicsProcessing.Limiter(true, true, 0, 2.0f, 60.0f, 4.0f, -1.5f, postGain)
+                    proc.setLimiterAllChannelsTo(lim)
+                    usedDp = true
+                }
+            } catch (_: Exception) {
+                try { dp?.release() } catch (_: Exception) {}
+                dp = null
             }
-        } catch (_: Exception) {}
+        }
+
+        if (!usedDp) {
+            try {
+                if (eq == null) eq = Equalizer(0, 0)
+                eq?.apply {
+                    this.enabled = true
+                    val numBands = numberOfBands.toInt()
+                    val range = bandLevelRange
+                    val minMb = range[0].toInt()
+                    val maxMb = range[1].toInt()
+                    for (b in 0 until numBands) {
+                        val idx = ((b.toFloat() / numBands.coerceAtLeast(1)) * bandsDb.size).toInt().coerceIn(0, bandsDb.size - 1)
+                        val targetMb = (bandsDb[idx] * 100.0).toInt().coerceIn(minMb, maxMb)
+                        setBandLevel(b.toShort(), targetMb.toShort())
+                    }
+                }
+            } catch (_: Exception) {}
+
+            try {
+                if (bassBoost == null) bassBoost = BassBoost(0, 0)
+                bassBoost?.apply {
+                    this.enabled = bassStrength > 0
+                    if (strengthSupported) setStrength(bassStrength.coerceIn(0, 1000).toShort())
+                }
+            } catch (_: Exception) {}
+
+            try {
+                if (loudness == null) loudness = LoudnessEnhancer(0)
+                loudness?.apply {
+                    this.enabled = loudnessMb > 0
+                    setTargetGain(loudnessMb.coerceIn(0, 1200))
+                }
+            } catch (_: Exception) {}
+        }
 
         try {
             if (virtualizer == null) virtualizer = Virtualizer(0, 0)
             virtualizer?.apply {
                 this.enabled = virtualizerStrength > 0
                 if (strengthSupported) setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
-            }
-        } catch (_: Exception) {}
-
-        try {
-            if (loudness == null) loudness = LoudnessEnhancer(0)
-            loudness?.apply {
-                this.enabled = loudnessMb > 0
-                setTargetGain(loudnessMb.coerceIn(0, 1200))
             }
         } catch (_: Exception) {}
 
@@ -88,15 +134,16 @@ class GlobalDspHelper {
             ?: return mapOf(
                 "outputType" to "device_speaker",
                 "outputLabel" to "Device Speaker",
+                "deviceId" to "out_device_speaker",
                 "sourceType" to "music",
                 "sourceLabel" to "Music"
             )
 
         var outputType = "device_speaker"
         var outputLabel = "Device Speaker"
+        var deviceId = "out_device_speaker"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            // Prioritize external/wireless devices over built-in speaker
             val preferred = devices.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                     it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
@@ -113,6 +160,7 @@ class GlobalDspHelper {
             if (preferred != null) {
                 val pname = preferred.productName?.toString()?.trim().orEmpty()
                 val lower = pname.lowercase()
+                val slug = lower.replace(Regex("""[^a-z0-9]+"""), "_").trim('_')
                 when (preferred.type) {
                     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
                     AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -127,28 +175,34 @@ class GlobalDspHelper {
                             outputType = "airbuds"
                             outputLabel = pname.ifEmpty { "Airbuds / AirPods" }
                         }
+                        deviceId = if (slug.isNotEmpty()) "bt_$slug" else "out_$outputType"
                     }
                     AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> {
                         outputType = "headphones"
                         outputLabel = pname.ifEmpty { "Headphones" }
+                        deviceId = "out_headphones"
                     }
                     AudioDeviceInfo.TYPE_WIRED_HEADSET,
                     AudioDeviceInfo.TYPE_USB_HEADSET -> {
                         outputType = "earphones"
                         outputLabel = pname.ifEmpty { "Earphones" }
+                        deviceId = "out_earphones"
                     }
                     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> {
                         outputType = "earpiece"
                         outputLabel = "Earpiece"
+                        deviceId = "out_earpiece"
                     }
                     AudioDeviceInfo.TYPE_LINE_ANALOG,
                     AudioDeviceInfo.TYPE_HDMI -> {
                         outputType = "speaker"
                         outputLabel = pname.ifEmpty { "External Speaker" }
+                        deviceId = "out_speaker"
                     }
                     else -> {
                         outputType = "device_speaker"
                         outputLabel = "Device Speaker"
+                        deviceId = "out_device_speaker"
                     }
                 }
             }
@@ -194,12 +248,17 @@ class GlobalDspHelper {
         return mapOf(
             "outputType" to outputType,
             "outputLabel" to outputLabel,
+            "deviceId" to deviceId,
             "sourceType" to sourceType,
             "sourceLabel" to sourceLabel
         )
     }
 
     fun release() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try { dp?.release() } catch (_: Exception) {}
+            dp = null
+        }
         try { eq?.release() } catch (_: Exception) {}
         try { bassBoost?.release() } catch (_: Exception) {}
         try { virtualizer?.release() } catch (_: Exception) {}

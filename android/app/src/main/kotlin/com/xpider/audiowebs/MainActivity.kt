@@ -185,11 +185,32 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(bytes) }
                     }.start()
                 }
+                "downloadOnlineTrack" -> {
+                    val videoId = call.argument<String>("videoId") ?: ""
+                    val title = call.argument<String>("title") ?: "Track"
+                    val artist = call.argument<String>("artist") ?: "Melopii"
+                    Thread {
+                        val saved = onlineMusicHelper.downloadOnlineTrack(videoId, title, artist)
+                        runOnUiThread { result.success(saved) }
+                    }.start()
+                }
+                "getRelatedOnlineTracks" -> {
+                    val videoId = call.argument<String>("videoId") ?: ""
+                    val limit = call.argument<Int>("limit") ?: 12
+                    Thread {
+                        val list = onlineMusicHelper.getRelatedOnlineTracks(videoId, limit)
+                        runOnUiThread { result.success(list) }
+                    }.start()
+                }
                 "importSpotifyPlaylist" -> {
                     val url = call.argument<String>("url") ?: ""
                     Thread {
                         try {
-                            val res = onlineMusicHelper.importSpotifyPlaylist(url)
+                            val res = onlineMusicHelper.importSpotifyPlaylist(url) { matched, total ->
+                                runOnUiThread {
+                                    methodChannel?.invokeMethod("onSpotifyImportProgress", mapOf("matched" to matched, "total" to total))
+                                }
+                            }
                             runOnUiThread { result.success(res) }
                         } catch (e: Exception) {
                             runOnUiThread { result.error("SPOTIFY_IMPORT", e.message ?: "Import failed", null) }

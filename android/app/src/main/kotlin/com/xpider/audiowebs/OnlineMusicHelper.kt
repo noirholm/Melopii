@@ -1,6 +1,8 @@
 package com.xpider.audiowebs
 
 import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -9,6 +11,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class OnlineMusicHelper(private val context: Context) {
 
@@ -273,7 +276,103 @@ class OnlineMusicHelper(private val context: Context) {
         }
     }
 
-    fun importSpotifyPlaylist(input: String): Map<String, Any> {
+    fun downloadOnlineTrack(videoId: String, title: String, artist: String): String? {
+        val cached = resolveAndCacheAudio(videoId) ?: return null
+        val src = File(cached)
+        if (!src.exists()) return null
+        val musicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+            "Melopii"
+        ).apply { if (!exists()) mkdirs() }
+        val safeName = "$artist - $title"
+            .replace(Regex("""[\\/:*?"<>|]+"""), "_")
+            .trim()
+            .ifEmpty { videoId }
+        val dest = File(musicDir, "$safeName.m4a")
+        src.copyTo(dest, overwrite = true)
+        MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("audio/mp4"), null)
+        return dest.absolutePath
+    }
+
+    fun getRelatedOnlineTracks(videoId: String, limit: Int = 12): List<Map<String, Any>> {
+        val cleanId = videoId.removePrefix("online://").trim()
+        if (cleanId.isEmpty()) return emptyList()
+        val body = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", webRemix.name)
+                    put("clientVersion", webRemix.version)
+                    put("hl", "en")
+                    put("gl", "US")
+                })
+            })
+            put("videoId", cleanId)
+            put("isAudioOnly", true)
+        }
+        val respStr = httpPost(
+            "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+            body.toString(),
+            mapOf(
+                "User-Agent" to webRemix.userAgent,
+                "Origin" to "https://music.youtube.com",
+                "Referer" to "https://music.youtube.com/"
+            )
+        ) ?: return emptyList()
+        val root = runCatching { JSONObject(respStr) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<Map<String, Any>>()
+        collectPanelRenderers(root, cleanId, out, limit)
+        return out
+    }
+
+    private fun collectPanelRenderers(node: Any?, skipId: String, out: MutableList<Map<String, Any>>, limit: Int) {
+        if (out.size >= limit || node == null) return
+        when (node) {
+            is JSONObject -> {
+                if (node.has("playlistPanelVideoRenderer")) {
+                    val r = node.getJSONObject("playlistPanelVideoRenderer")
+                    val vid = r.optString("videoId")
+                    if (vid.isNotBlank() && vid != skipId && out.none { it["videoId"] == vid }) {
+                        val title = extractRunsText(r.optJSONObject("title")).ifBlank { "Related Track" }
+                        val artist = extractRunsText(r.optJSONObject("longBylineText"))
+                            .split("•").firstOrNull()?.trim().orEmpty().ifBlank { "Online Radio" }
+                        val thumbs = r.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                        val artUrl = if (thumbs != null && thumbs.length() > 0) {
+                            thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+                        } else ""
+                        out.add(mapOf(
+                            "id" to vid.hashCode(),
+                            "videoId" to vid,
+                            "path" to "online://$vid",
+                            "title" to title,
+                            "artist" to artist,
+                            "album" to "Online Radio",
+                            "durationMs" to 0L,
+                            "folder" to "Online Radio",
+                            "artUrl" to artUrl,
+                            "isOnline" to true
+                        ))
+                    }
+                    if (out.size >= limit) return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectPanelRenderers(node.opt(keys.next()), skipId, out, limit)
+                    if (out.size >= limit) return
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectPanelRenderers(node.opt(i), skipId, out, limit)
+                    if (out.size >= limit) return
+                }
+            }
+        }
+    }
+
+    fun importSpotifyPlaylist(
+        input: String,
+        onProgress: ((matched: Int, total: Int) -> Unit)? = null
+    ): Map<String, Any> {
         val id = extractSpotifyPlaylistId(input)
             ?: throw IllegalArgumentException("Invalid Spotify playlist URL or URI")
 
@@ -286,7 +385,8 @@ class OnlineMusicHelper(private val context: Context) {
 
         val root = JSONObject(match.groupValues[1])
         val pageProps = root.optJSONObject("props")?.optJSONObject("pageProps")
-        val entity = pageProps?.optJSONObject("state")
+        val state = pageProps?.optJSONObject("state")
+        val entity = state
             ?.optJSONObject("data")
             ?.optJSONObject("entity")
             ?: pageProps?.optJSONObject("entity")
@@ -297,7 +397,7 @@ class OnlineMusicHelper(private val context: Context) {
         }
         val trackList = entity.optJSONArray("trackList") ?: entity.optJSONArray("tracks") ?: JSONArray()
         val pairs = mutableListOf<Pair<String, String>>()
-        for (i in 0 until trackList.length().coerceAtMost(50)) {
+        for (i in 0 until trackList.length()) {
             val obj = trackList.optJSONObject(i) ?: continue
             val t = obj.optString("title").ifBlank { obj.optString("name") }.trim()
             var a = obj.optString("subtitle").trim()
@@ -314,14 +414,53 @@ class OnlineMusicHelper(private val context: Context) {
             if (t.isNotEmpty()) pairs.add(t to a)
         }
 
+        // Page remaining tracks beyond the 100-track embed limit using the embed session token
+        if (pairs.size >= 100) {
+            val token = state?.optJSONObject("settings")
+                ?.optJSONObject("session")
+                ?.optString("accessToken")
+                ?.takeIf { it.isNotBlank() }
+            if (token != null) {
+                var offset = pairs.size
+                while (offset < 300) {
+                    val pageJson = httpGet(
+                        "https://api.spotify.com/v1/playlists/$id/tracks?offset=$offset&limit=100",
+                        mapOf("Authorization" to "Bearer $token", "User-Agent" to webRemix.userAgent)
+                    ) ?: break
+                    val pageObj = runCatching { JSONObject(pageJson) }.getOrNull() ?: break
+                    val items = pageObj.optJSONArray("items") ?: break
+                    if (items.length() == 0) break
+                    for (k in 0 until items.length()) {
+                        val tr = items.optJSONObject(k)?.optJSONObject("track") ?: continue
+                        val t = tr.optString("name").trim()
+                        val arr = tr.optJSONArray("artists")
+                        val names = mutableListOf<String>()
+                        if (arr != null) {
+                            for (j in 0 until arr.length()) {
+                                arr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let { names.add(it) }
+                            }
+                        }
+                        if (t.isNotEmpty()) pairs.add(t to names.joinToString(", "))
+                    }
+                    if (items.length() < 100) break
+                    offset += items.length()
+                }
+            }
+        }
+
         if (pairs.isEmpty()) throw IllegalStateException("No tracks found in Spotify playlist")
 
+        val total = pairs.size
+        val doneCount = AtomicInteger(0)
+        onProgress?.invoke(0, total)
         val pool = Executors.newFixedThreadPool(6)
         val futures = pairs.map { (title, artist) ->
             pool.submit(Callable<Map<String, Any>?> {
                 val q = if (artist.isNotBlank()) "$title $artist" else title
-                val hits = searchOnline(q, limit = 3)
-                hits.firstOrNull()
+                val hit = searchOnline(q, limit = 3).firstOrNull()
+                val cur = doneCount.incrementAndGet()
+                onProgress?.invoke(cur, total)
+                hit
             })
         }
         val matched = futures.mapNotNull { runCatching { it.get() }.getOrNull() }
@@ -329,7 +468,7 @@ class OnlineMusicHelper(private val context: Context) {
 
         return mapOf(
             "name" to playlistTitle,
-            "totalSource" to pairs.size,
+            "totalSource" to total,
             "tracks" to matched
         )
     }

@@ -69,10 +69,12 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   final Set<String> _selectedPaths = {};
   final Map<String, GlobalKey> _trackItemKeys = {};
   static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  static final ValueNotifier<(int, int)?> spotifyProgress = ValueNotifier(null);
   final TextEditingController _onlineSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _onlineResults = const [];
   bool _onlineLoading = false;
   bool _spotifyImporting = false;
+  final Set<String> _downloadingIds = {};
 
   GlobalKey _keyForTrack(String path) => _trackItemKeys.putIfAbsent(path, () => GlobalKey());
 
@@ -1785,7 +1787,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
           child: Row(
             children: [
               Expanded(
@@ -1834,6 +1836,33 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
             ],
           ),
         ),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            children: ['Lo-Fi Beats', 'Anime OST', 'Phonk', 'Chill Vibes', 'Acoustic', 'Gaming Mix'].map((mood) {
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: GestureDetector(
+                  onTap: () {
+                    _onlineSearchCtrl.text = mood;
+                    _runOnlineSearch(mood);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: cs.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(mood, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary)),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: 6),
         if (_onlineLoading)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 24),
@@ -1879,7 +1908,39 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary),
                       ),
-                      trailing: Icon(Icons.play_circle_fill_rounded, color: cs.primary, size: 28),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_downloadingIds.contains(path))
+                            const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                          else
+                            IconButton(
+                              icon: const Icon(Icons.download_rounded, size: 20, color: SwTheme.textSecondary),
+                              onPressed: () async {
+                                final vid = t['videoId'] as String? ?? path.replaceFirst('online://', '');
+                                setState(() => _downloadingIds.add(path));
+                                try {
+                                  final saved = await _channel.invokeMethod<String>('downloadOnlineTrack', {
+                                    'videoId': vid,
+                                    'title': t['title'] ?? 'Track',
+                                    'artist': t['artist'] ?? 'Melopii',
+                                  });
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(saved != null ? 'Saved offline to Music/Melopii' : 'Download failed'),
+                                      ),
+                                    );
+                                    if (saved != null) widget.onRescan();
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _downloadingIds.remove(path));
+                                }
+                              },
+                            ),
+                          Icon(Icons.play_circle_fill_rounded, color: cs.primary, size: 28),
+                        ],
+                      ),
                       onTap: () => _playFromSource(_onlineResults, i, sourceTab: 9, sourceGroup: null),
                     ),
                   ),
@@ -1930,12 +1991,18 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
               ),
               if (_spotifyImporting) ...[
                 const SizedBox(height: 14),
-                const Row(
-                  children: [
-                    SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF1DB954))),
-                    SizedBox(width: 10),
-                    Text('Matching tracks...', style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
-                  ],
+                ValueListenableBuilder<(int, int)?>(
+                  valueListenable: spotifyProgress,
+                  builder: (_, prog, __) {
+                    final label = prog == null ? 'Fetching Spotify playlist...' : 'Matching tracks ${prog.$1} / ${prog.$2}...';
+                    return Row(
+                      children: [
+                        const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF1DB954))),
+                        const SizedBox(width: 10),
+                        Text(label, style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                      ],
+                    );
+                  },
                 ),
               ],
               if (errorMsg != null) ...[

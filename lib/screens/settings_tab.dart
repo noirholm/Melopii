@@ -104,7 +104,9 @@ class SettingsTab extends StatefulWidget {
   final String detectedSourceLabel;
   final String detectedOutputType;
   final String detectedOutputLabel;
+  final String detectedDeviceId;
   final Map<String, SmartProfile> smartCustomProfiles;
+  final int customAccentArgb;
 
   final bool visEnabled;
   final double visOpacity;
@@ -169,6 +171,7 @@ class SettingsTab extends StatefulWidget {
   final ValueChanged<double> onVisOpacityChanged;
   final ValueChanged<bool> onLauncherIconChanged;
   final ValueChanged<bool> onDynamicColorsChanged;
+  final ValueChanged<int>? onCustomAccentChanged;
   final ValueChanged<bool> onOpenPlayerOnTapChanged;
   final ValueChanged<bool> onColorfulKnobsChanged;
   final ValueChanged<bool> onGaplessChanged;
@@ -222,7 +225,9 @@ class SettingsTab extends StatefulWidget {
     this.detectedSourceLabel = 'Music',
     this.detectedOutputType = 'device_speaker',
     this.detectedOutputLabel = 'Device Speaker',
+    this.detectedDeviceId = 'out_device_speaker',
     this.smartCustomProfiles = const {},
+    this.customAccentArgb = 0xFFC5C0FF,
     required this.visEnabled,
     required this.visOpacity,
     required this.launcherIconVisible,
@@ -281,6 +286,7 @@ class SettingsTab extends StatefulWidget {
     required this.onVisOpacityChanged,
     required this.onLauncherIconChanged,
     required this.onDynamicColorsChanged,
+    this.onCustomAccentChanged,
     required this.onOpenPlayerOnTapChanged,
     required this.onColorfulKnobsChanged,
     required this.onGaplessChanged,
@@ -624,6 +630,48 @@ class _SettingsTabState extends State<SettingsTab> {
                             widget.onDynamicColorsChanged(v);
                             setLocal(() {});
                           }),
+                          if (!widget.dynamicColors) ...[
+                            const SizedBox(height: 8),
+                            const Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text('Custom Accent Color', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: SwTheme.textSecondary)),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              children: [
+                                0xFFC5C0FF,
+                                0xFFFFB5E8,
+                                0xFF7CE8FF,
+                                0xFF88D8B0,
+                                0xFFFFD166,
+                                0xFFFF8A80,
+                                0xFFB39DDB,
+                                0xFF1DB954,
+                              ].map((argb) {
+                                final sel = widget.customAccentArgb == argb;
+                                return GestureDetector(
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    widget.onCustomAccentChanged?.call(argb);
+                                    setLocal(() {});
+                                  },
+                                  child: Container(
+                                    width: 30,
+                                    height: 30,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Color(argb),
+                                      border: sel ? Border.all(color: Colors.white, width: 2.5) : null,
+                                      boxShadow: sel ? [BoxShadow(color: Color(argb).withValues(alpha: 0.6), blurRadius: 10)] : null,
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
                           _switchRow(Icons.dialpad_rounded, const Color(0xFFB5B9FF), 'Colorful Rotary Knobs', 'Vibrant gradient knob arcs', widget.colorfulKnobs, (v) {
                             widget.onColorfulKnobsChanged(v);
                             setLocal(() {});
@@ -1366,7 +1414,15 @@ class _SettingsTabState extends State<SettingsTab> {
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
-                        children: kDefaultSmartProfiles.values.map((p) {
+                        children: [
+                          if (!kDefaultSmartProfiles.containsKey(widget.detectedDeviceId))
+                            SmartProfile(
+                              key: widget.detectedDeviceId,
+                              label: 'This Device (${widget.detectedOutputLabel})',
+                              bands: const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                            ),
+                          ...kDefaultSmartProfiles.values,
+                        ].map((p) {
                           final sel = selectedProfileKey == p.key;
                           return GestureDetector(
                             onTap: () => setLocal(() => selectedProfileKey = p.key),

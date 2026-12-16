@@ -45,15 +45,16 @@ class _MelopiiAppState extends State<MelopiiApp> {
     onPrimary: Color(0xFF1E175E),
   );
 
-  Future<void> _updateDynamicColors(Uint8List? art, bool enabled) async {
+  Future<void> _updateDynamicColors(Uint8List? art, bool enabled, [int fallbackArgb = 0xFFC5C0FF]) async {
     if (art == null || !enabled) {
       if (!mounted) return;
+      final accent = Color(fallbackArgb);
       setState(() {
-        _scheme = const ColorScheme.dark(
-          primary: SwTheme.defaultPrimary,
-          secondary: SwTheme.defaultSecondary,
+        _scheme = ColorScheme.dark(
+          primary: accent,
+          secondary: Color.lerp(accent, SwTheme.defaultSecondary, 0.45) ?? SwTheme.defaultSecondary,
           surface: SwTheme.canvas,
-          onPrimary: Color(0xFF1E175E),
+          onPrimary: const Color(0xFF1E175E),
         );
       });
       return;
@@ -84,7 +85,7 @@ class _MelopiiAppState extends State<MelopiiApp> {
 }
 
 class MelopiiShell extends StatefulWidget {
-  final void Function(Uint8List? art, bool dynamicEnabled) onArtChanged;
+  final void Function(Uint8List? art, bool dynamicEnabled, [int fallbackArgb]) onArtChanged;
   const MelopiiShell({super.key, required this.onArtChanged});
 
   @override
@@ -187,7 +188,9 @@ class _MelopiiShellState extends State<MelopiiShell>
   String _detectedSourceLabel = 'Music';
   String _detectedOutputType = 'device_speaker';
   String _detectedOutputLabel = 'Device Speaker';
+  String _detectedDeviceId = 'out_device_speaker';
   final Map<String, SmartProfile> _smartCustomProfiles = {};
+  int _customAccentArgb = 0xFFC5C0FF;
 
   bool _dvcEnabled = true;
   bool _replayGainEnabled = false;
@@ -298,9 +301,17 @@ class _MelopiiShellState extends State<MelopiiShell>
             _detectedSourceLabel = map['sourceLabel'] as String? ?? _detectedSourceLabel;
             _detectedOutputType = map['outputType'] as String? ?? _detectedOutputType;
             _detectedOutputLabel = map['outputLabel'] as String? ?? _detectedOutputLabel;
+            _detectedDeviceId = map['deviceId'] as String? ?? 'out_$_detectedOutputType';
             _outputDevice = _detectedOutputLabel;
           });
           if (_smartEngineEnabled) _applySmartEngineProfile();
+        }
+      } else if (call.method == 'onSpotifyImportProgress') {
+        final map = call.arguments as Map<dynamic, dynamic>?;
+        if (map != null) {
+          final m = (map['matched'] as num?)?.toInt() ?? 0;
+          final t = (map['total'] as num?)?.toInt() ?? 0;
+          LibraryTabState.spotifyProgress.value = (m, t);
         }
       }
     });
@@ -409,6 +420,7 @@ class _MelopiiShellState extends State<MelopiiShell>
         _fadeOnPlayPause = m['fadeOnPlayPause'] as bool? ?? _fadeOnPlayPause;
         _bufferSizeMs = (m['bufferSizeMs'] as num?)?.toInt() ?? _bufferSizeMs;
         _resamplerQuality = m['resamplerQuality'] as String? ?? _resamplerQuality;
+        _customAccentArgb = (m['customAccentArgb'] as num?)?.toInt() ?? _customAccentArgb;
         _shuffle = m['shuffle'] as bool? ?? _shuffle;
         _repeatMode = (m['repeatMode'] as num?)?.toInt() ?? _repeatMode;
         _lastPlayedPath = m['lastPath'] as String?;
@@ -511,6 +523,7 @@ class _MelopiiShellState extends State<MelopiiShell>
         'fadeOnPlayPause': _fadeOnPlayPause,
         'bufferSizeMs': _bufferSizeMs,
         'resamplerQuality': _resamplerQuality,
+        'customAccentArgb': _customAccentArgb,
         'shuffle': _shuffle,
         'repeatMode': _repeatMode,
         'lastPath': curPath,
@@ -671,6 +684,7 @@ class _MelopiiShellState extends State<MelopiiShell>
           _detectedSourceLabel = map['sourceLabel'] as String? ?? _detectedSourceLabel;
           _detectedOutputType = map['outputType'] as String? ?? _detectedOutputType;
           _detectedOutputLabel = map['outputLabel'] as String? ?? _detectedOutputLabel;
+          _detectedDeviceId = map['deviceId'] as String? ?? 'out_$_detectedOutputType';
           _outputDevice = _detectedOutputLabel;
         });
         if (_smartEngineEnabled) _applySmartEngineProfile();
@@ -685,7 +699,9 @@ class _MelopiiShellState extends State<MelopiiShell>
     final srcProf = (_smartEngineMode == SmartEngineMode.custom ? _smartCustomProfiles[srcKey] : null) ??
         kDefaultSmartProfiles[srcKey] ??
         kDefaultSmartProfiles['src_music']!;
-    final outProf = (_smartEngineMode == SmartEngineMode.custom ? _smartCustomProfiles[outKey] : null) ??
+    final outProf = (_smartEngineMode == SmartEngineMode.custom
+            ? (_smartCustomProfiles[_detectedDeviceId] ?? _smartCustomProfiles[outKey])
+            : null) ??
         kDefaultSmartProfiles[outKey] ??
         kDefaultSmartProfiles['out_device_speaker']!;
 
@@ -942,6 +958,14 @@ class _MelopiiShellState extends State<MelopiiShell>
               setState(() => _waveformBars = bars);
             }
           });
+          // Pre-buffer next online track for seamless transitions
+          final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
+          if (nextIdx >= 0) {
+            final nextPath = queue[nextIdx]['path'] as String?;
+            if (nextPath != null && nextPath.startsWith('online://')) {
+              _channel.invokeMethod('resolveOnlineAudio', {'videoId': nextPath.substring('online://'.length)});
+            }
+          }
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Could not resolve stream for ${t['title'] ?? 'track'}')),
@@ -1005,6 +1029,21 @@ class _MelopiiShellState extends State<MelopiiShell>
       if (_repeatMode == 1 || _repeatMode == 2) {
         next = 0;
       } else {
+        final curPath = (_queueIndex >= 0 && _queueIndex < _queue.length) ? (_queue[_queueIndex]['path'] as String? ?? '') : '';
+        if (curPath.startsWith('online://')) {
+          final vid = curPath.substring('online://'.length);
+          _channel.invokeMethod<List<dynamic>>('getRelatedOnlineTracks', {'videoId': vid, 'limit': 10}).then((raw) {
+            if (!mounted || raw == null || raw.isEmpty) {
+              _engine.stop();
+              return;
+            }
+            final related = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+            final newIdx = _queue.length;
+            final updated = [..._queue, ...related];
+            _playQueueIndex(updated, newIdx);
+          });
+          return;
+        }
         _engine.stop();
         return;
       }
@@ -1834,7 +1873,9 @@ class _MelopiiShellState extends State<MelopiiShell>
                     detectedSourceLabel: _detectedSourceLabel,
                     detectedOutputType: _detectedOutputType,
                     detectedOutputLabel: _detectedOutputLabel,
+                    detectedDeviceId: _detectedDeviceId,
                     smartCustomProfiles: _smartCustomProfiles,
+                    customAccentArgb: _customAccentArgb,
                     dvcEnabled: _dvcEnabled,
                     replayGainEnabled: _replayGainEnabled,
                     fadeOnPlayPause: _fadeOnPlayPause,
@@ -1975,7 +2016,13 @@ class _MelopiiShellState extends State<MelopiiShell>
                     },
                     onDynamicColorsChanged: (v) {
                       setState(() => _dynamicColors = v);
-                      widget.onArtChanged(_albumArt, v);
+                      widget.onArtChanged(_albumArt, v, _customAccentArgb);
+                      _scheduleSaveState();
+                    },
+                    onCustomAccentChanged: (argb) {
+                      setState(() => _customAccentArgb = argb);
+                      widget.onArtChanged(_albumArt, _dynamicColors, argb);
+                      _scheduleSaveState();
                     },
                     onOpenPlayerOnTapChanged: (v) => setState(() => _openPlayerOnTap = v),
                     onColorfulKnobsChanged: (v) => setState(() => _colorfulKnobs = v),

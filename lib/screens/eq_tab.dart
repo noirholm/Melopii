@@ -150,6 +150,13 @@ class EqTab extends StatefulWidget {
 
 class _EqTabState extends State<EqTab> {
   int _subPage = 0; // 0: Equalizer, 1: Decks & FX
+  int _eqViewMode = 0; // 0: 10-Band, 1: 15-Band, 2: Parametric
+  int _paramBand = 0;
+  double _paramQ = 1.41;
+
+  static const _k15Labels = [
+    '25', '40', '62', '100', '160', '250', '400', '630', '1k', '1.6k', '2.5k', '4k', '6.3k', '10k', '16k'
+  ];
 
   Future<void> _openPresetsDropdown(BuildContext btnCtx) async {
     final box = btnCtx.findRenderObject() as RenderBox;
@@ -414,10 +421,43 @@ class _EqTabState extends State<EqTab> {
         ),
         const SizedBox(height: 14),
 
-        // 10-Band ISO Equalizer + Preamp
+        // 10-Band / 15-Band / Parametric Equalizer + Preamp
         GlassSurface(
           child: Column(
             children: [
+              Row(
+                children: [
+                  const Text('Mode', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
+                  const Spacer(),
+                  for (final (mIdx, mLabel) in [(0, '10-Band'), (1, '15-Band'), (2, 'Parametric')])
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _eqViewMode = mIdx);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: _eqViewMode == mIdx ? cs.primary.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Text(
+                            mLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: _eqViewMode == mIdx ? cs.primary : SwTheme.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
                   const Text('Preamp', style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
@@ -442,40 +482,160 @@ class _EqTabState extends State<EqTab> {
                 ],
               ),
               const SizedBox(height: 4),
-              SizedBox(
-                height: 175,
-                child: Row(
-                  children: List.generate(10, (i) {
-                    return Expanded(
-                      child: Column(
-                        children: [
-                          Text(widget.bands[i].toStringAsFixed(0), style: const TextStyle(fontSize: 10, color: SwTheme.textSecondary)),
-                          Expanded(
-                            child: RotatedBox(
-                              quarterTurns: 3,
-                              child: SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 3,
-                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                                ),
-                                child: Slider(
-                                  min: -15,
-                                  max: 15,
-                                  value: widget.bands[i],
-                                  activeColor: cs.primary,
-                                  inactiveColor: Colors.white.withValues(alpha: 0.08),
-                                  onChanged: (v) => widget.onBandChanged(i, v),
+              if (_eqViewMode == 0)
+                SizedBox(
+                  height: 175,
+                  child: Row(
+                    children: List.generate(10, (i) {
+                      return Expanded(
+                        child: Column(
+                          children: [
+                            Text(widget.bands[i].toStringAsFixed(0), style: const TextStyle(fontSize: 10, color: SwTheme.textSecondary)),
+                            Expanded(
+                              child: RotatedBox(
+                                quarterTurns: 3,
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3,
+                                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                                  ),
+                                  child: Slider(
+                                    min: -15,
+                                    max: 15,
+                                    value: widget.bands[i],
+                                    activeColor: cs.primary,
+                                    inactiveColor: Colors.white.withValues(alpha: 0.08),
+                                    onChanged: (v) => widget.onBandChanged(i, v),
+                                  ),
                                 ),
                               ),
                             ),
+                            Text(kEqBandLabels[i], style: const TextStyle(fontSize: 10, color: SwTheme.textMuted)),
+                          ],
+                        ),
+                      );
+                    }),
+                  ),
+                )
+              else if (_eqViewMode == 1)
+                SizedBox(
+                  height: 175,
+                  child: Row(
+                    children: List.generate(15, (i) {
+                      final mappedPos = (i / 14.0) * 9.0;
+                      final i0 = mappedPos.floor().clamp(0, 9);
+                      final i1 = mappedPos.ceil().clamp(0, 9);
+                      final frac = mappedPos - i0;
+                      final val = (widget.bands[i0] * (1.0 - frac) + widget.bands[i1] * frac).clamp(-15.0, 15.0);
+                      return Expanded(
+                        child: Column(
+                          children: [
+                            Text(val.toStringAsFixed(0), style: const TextStyle(fontSize: 9, color: SwTheme.textSecondary)),
+                            Expanded(
+                              child: RotatedBox(
+                                quarterTurns: 3,
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 2.5,
+                                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                                  ),
+                                  child: Slider(
+                                    min: -15,
+                                    max: 15,
+                                    value: val,
+                                    activeColor: cs.primary,
+                                    inactiveColor: Colors.white.withValues(alpha: 0.08),
+                                    onChanged: (v) {
+                                      if (i0 == i1) {
+                                        widget.onBandChanged(i0, v);
+                                      } else {
+                                        widget.onBandChanged(i0, (widget.bands[i0] * frac + v * (1.0 - frac)).clamp(-15.0, 15.0));
+                                        widget.onBandChanged(i1, (widget.bands[i1] * (1.0 - frac) + v * frac).clamp(-15.0, 15.0));
+                                      }
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Text(_k15Labels[i], style: const TextStyle(fontSize: 8.5, color: SwTheme.textMuted)),
+                          ],
+                        ),
+                      );
+                    }),
+                  ),
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: List.generate(10, (i) {
+                        final sel = _paramBand == i;
+                        return GestureDetector(
+                          onTap: () => setState(() => _paramBand = i),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: sel ? cs.primary.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.06),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '${kEqBandLabels[i]} (${widget.bands[i].toStringAsFixed(1)}dB)',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary),
+                            ),
                           ),
-                          Text(kEqBandLabels[i], style: const TextStyle(fontSize: 10, color: SwTheme.textMuted)),
-                        ],
-                      ),
-                    );
-                  }),
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const SizedBox(width: 60, child: Text('Gain', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+                        Expanded(
+                          child: Slider(
+                            min: -15,
+                            max: 15,
+                            value: widget.bands[_paramBand],
+                            activeColor: cs.primary,
+                            onChanged: (v) => widget.onBandChanged(_paramBand, v),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 58,
+                          child: Text(
+                            '${widget.bands[_paramBand] >= 0 ? '+' : ''}${widget.bands[_paramBand].toStringAsFixed(1)} dB',
+                            textAlign: TextAlign.right,
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        const SizedBox(width: 60, child: Text('Q-Width', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+                        Expanded(
+                          child: Slider(
+                            min: 0.5,
+                            max: 4.0,
+                            value: _paramQ,
+                            activeColor: cs.secondary,
+                            onChanged: (v) => setState(() => _paramQ = v),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 58,
+                          child: Text(
+                            _paramQ.toStringAsFixed(2),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.secondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              ),
             ],
           ),
         ),

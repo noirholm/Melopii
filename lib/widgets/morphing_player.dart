@@ -401,32 +401,63 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                       ),
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
+                    child: Stack(
                       children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(isDiskMode ? miniArtSize / 2 : 14),
-                          child: SizedBox(
-                            width: miniArtSize,
-                            height: miniArtSize,
-                            child: widget.albumArt != null
-                                ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
-                                : Icon(Icons.music_note_rounded, color: cs.primary),
-                          ),
+                        Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(isDiskMode ? miniArtSize / 2 : 14),
+                              child: SizedBox(
+                                width: miniArtSize,
+                                height: miniArtSize,
+                                child: widget.albumArt != null
+                                    ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
+                                    : Icon(Icons.music_note_rounded, color: cs.primary),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                  Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: Icon(widget.telemetry.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: SwTheme.textPrimary),
+                              onPressed: widget.onPlayPause,
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                              Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
-                            ],
+                        Positioned(
+                          left: 6,
+                          right: 6,
+                          bottom: 0,
+                          height: 2.2,
+                          child: ListenableBuilder(
+                            listenable: widget.telemetry,
+                            builder: (_, __) {
+                              final frac = widget.telemetry.durationMs > 0
+                                  ? (widget.telemetry.positionMs / widget.telemetry.durationMs).clamp(0.0, 1.0)
+                                  : 0.0;
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: FractionallySizedBox(
+                                  widthFactor: frac,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(2),
+                                      gradient: LinearGradient(colors: [cs.secondary, cs.primary]),
+                                      boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.55), blurRadius: 6)],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-                        ),
-                        IconButton(
-                          icon: Icon(widget.telemetry.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: SwTheme.textPrimary),
-                          onPressed: widget.onPlayPause,
                         ),
                       ],
                     ),
@@ -525,6 +556,37 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                   ),
 
                 // Mini-Player Content (slides up & fades in from bottom nav like Poweramp)
+                if (!useTileMorph && miniOpacity > 0.01)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 0,
+                    height: 2.2,
+                    child: Opacity(
+                      opacity: miniOpacity,
+                      child: ListenableBuilder(
+                        listenable: widget.telemetry,
+                        builder: (_, __) {
+                          final frac = widget.telemetry.durationMs > 0
+                              ? (widget.telemetry.positionMs / widget.telemetry.durationMs).clamp(0.0, 1.0)
+                              : 0.0;
+                          return Align(
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: frac,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(2),
+                                  gradient: LinearGradient(colors: [cs.secondary, cs.primary]),
+                                  boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.55), blurRadius: 6)],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
                 if (!useTileMorph && miniOpacity > 0.01)
                   Opacity(
                     opacity: miniOpacity,
