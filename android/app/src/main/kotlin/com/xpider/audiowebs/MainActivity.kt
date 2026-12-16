@@ -240,7 +240,8 @@ class MainActivity : FlutterActivity() {
                     val showArt = call.argument<Boolean>("showArt") ?: true
                     val showProgress = call.argument<Boolean>("showProgress") ?: true
                     val showControls = call.argument<Boolean>("showControls") ?: true
-                    BaseMelopiiWidgetProvider.saveConfigAndUpdate(this, style, corner, opacity, showArt, showProgress, showControls)
+                    val accent = (call.argument<Number>("accentArgb")?.toInt()) ?: 0xFFC5C0FF.toInt()
+                    BaseMelopiiWidgetProvider.saveConfigAndUpdate(this, style, corner, opacity, showArt, showProgress, showControls, accent)
                     result.success(true)
                 }
                 "getInstalledMediaApps" -> {

@@ -189,6 +189,7 @@ class _MelopiiShellState extends State<MelopiiShell>
   String _detectedOutputType = 'device_speaker';
   String _detectedOutputLabel = 'Device Speaker';
   String _detectedDeviceId = 'out_device_speaker';
+  String _detectedAppPackage = '';
   final Map<String, SmartProfile> _smartCustomProfiles = {};
   int _customAccentArgb = 0xFFC5C0FF;
   String _widgetStyle = 'frost';
@@ -308,6 +309,7 @@ class _MelopiiShellState extends State<MelopiiShell>
             _detectedOutputType = map['outputType'] as String? ?? _detectedOutputType;
             _detectedOutputLabel = map['outputLabel'] as String? ?? _detectedOutputLabel;
             _detectedDeviceId = map['deviceId'] as String? ?? 'out_$_detectedOutputType';
+            _detectedAppPackage = map['activeAppPackage'] as String? ?? _detectedAppPackage;
             _outputDevice = _detectedOutputLabel;
           });
           if (_smartEngineEnabled) _applySmartEngineProfile();
@@ -703,6 +705,7 @@ class _MelopiiShellState extends State<MelopiiShell>
           _detectedOutputType = map['outputType'] as String? ?? _detectedOutputType;
           _detectedOutputLabel = map['outputLabel'] as String? ?? _detectedOutputLabel;
           _detectedDeviceId = map['deviceId'] as String? ?? 'out_$_detectedOutputType';
+          _detectedAppPackage = map['activeAppPackage'] as String? ?? _detectedAppPackage;
           _outputDevice = _detectedOutputLabel;
         });
         if (_smartEngineEnabled) _applySmartEngineProfile();
@@ -714,7 +717,11 @@ class _MelopiiShellState extends State<MelopiiShell>
     if (!_smartEngineEnabled) return;
     final srcKey = 'src_$_detectedSourceType';
     final outKey = 'out_$_detectedOutputType';
-    final srcProf = (_smartEngineMode == SmartEngineMode.custom ? _smartCustomProfiles[srcKey] : null) ??
+    final appProf = (_smartEngineMode == SmartEngineMode.custom && _detectedAppPackage.isNotEmpty)
+        ? _smartCustomProfiles['app_$_detectedAppPackage']
+        : null;
+    final srcProf = appProf ??
+        (_smartEngineMode == SmartEngineMode.custom ? _smartCustomProfiles[srcKey] : null) ??
         kDefaultSmartProfiles[srcKey] ??
         kDefaultSmartProfiles['src_music']!;
     final outProf = (_smartEngineMode == SmartEngineMode.custom
@@ -758,6 +765,7 @@ class _MelopiiShellState extends State<MelopiiShell>
         'showArt': _widgetShowArt,
         'showProgress': _widgetShowProgress,
         'showControls': _widgetShowControls,
+        'accentArgb': _customAccentArgb,
       });
     } catch (_) {}
   }
@@ -1167,8 +1175,20 @@ class _MelopiiShellState extends State<MelopiiShell>
                         final left = (_sleepMinutesRemaining ?? 1) - 1;
                         if (left <= 0) {
                           t.cancel();
-                          _engine.pause();
                           setState(() => _sleepMinutesRemaining = null);
+                          final origVol = _volumePercent;
+                          int step = 0;
+                          Timer.periodic(const Duration(milliseconds: 500), (fadeTimer) {
+                            step++;
+                            if (!mounted || step >= 15) {
+                              fadeTimer.cancel();
+                              _engine.pause();
+                              _channel.invokeMethod('setMusicVolume', {'percent': origVol});
+                              return;
+                            }
+                            final v = (origVol * (1.0 - step / 15.0)).clamp(0.0, 100.0);
+                            _channel.invokeMethod('setMusicVolume', {'percent': v});
+                          });
                         } else {
                           setState(() => _sleepMinutesRemaining = left);
                         }
@@ -1627,6 +1647,46 @@ class _MelopiiShellState extends State<MelopiiShell>
                         });
                       });
                       _savePlaylists();
+                    },
+                    onReorderQueue: (oldIdx, newIdx) {
+                      setState(() {
+                        if (newIdx > oldIdx) newIdx--;
+                        final item = _queue.removeAt(oldIdx);
+                        _queue.insert(newIdx, item);
+                        if (_queueIndex == oldIdx) {
+                          _queueIndex = newIdx;
+                        } else if (oldIdx < _queueIndex && newIdx >= _queueIndex) {
+                          _queueIndex--;
+                        } else if (oldIdx > _queueIndex && newIdx <= _queueIndex) {
+                          _queueIndex++;
+                        }
+                      });
+                    },
+                    onRemoveFromQueue: (idx) {
+                      setState(() {
+                        if (idx < 0 || idx >= _queue.length) return;
+                        _queue.removeAt(idx);
+                        if (idx < _queueIndex) {
+                          _queueIndex--;
+                        } else if (idx == _queueIndex && _queue.isNotEmpty) {
+                          _queueIndex = _queueIndex.clamp(0, _queue.length - 1);
+                        }
+                      });
+                    },
+                    onSaveQueueAsPlaylist: () {
+                      if (_queue.isEmpty) return;
+                      final name = 'Queue ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}';
+                      setState(() {
+                        _playlists.insert(0, {
+                          'name': name,
+                          'paths': _queue.map((e) => e['path'] as String).toList(),
+                          'items': List<Map<String, dynamic>>.from(_queue),
+                        });
+                      });
+                      _savePlaylists();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Saved queue as "$name"')),
+                      );
                     },
                     onDeletePlaylist: (name) {
                       setState(() => _playlists.removeWhere((p) => p['name'] == name));

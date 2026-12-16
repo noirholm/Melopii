@@ -1,5 +1,7 @@
 package com.xpider.audiowebs
 
+import android.app.ActivityManager
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -245,13 +247,38 @@ class GlobalDspHelper {
             } catch (_: Exception) {}
         }
 
+        val activeAppPackage = detectForegroundPackage(context)
         return mapOf(
             "outputType" to outputType,
             "outputLabel" to outputLabel,
             "deviceId" to deviceId,
             "sourceType" to sourceType,
-            "sourceLabel" to sourceLabel
+            "sourceLabel" to sourceLabel,
+            "activeAppPackage" to activeAppPackage
         )
+    }
+
+    private fun detectForegroundPackage(context: Context): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            try {
+                val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                val now = System.currentTimeMillis()
+                val stats = usm?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 60_000L, now)
+                val recent = stats?.maxByOrNull { it.lastTimeUsed }?.packageName
+                if (!recent.isNullOrBlank() && recent != context.packageName) return recent
+            } catch (_: Exception) {}
+        }
+        try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val procs = am?.runningAppProcesses
+            val fg = procs?.firstOrNull {
+                it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND &&
+                    it.pkgList.isNotEmpty() &&
+                    it.pkgList[0] != context.packageName
+            }?.pkgList?.firstOrNull()
+            if (!fg.isNullOrBlank()) return fg
+        } catch (_: Exception) {}
+        return ""
     }
 
     fun release() {

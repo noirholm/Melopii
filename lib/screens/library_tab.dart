@@ -29,6 +29,9 @@ class LibraryTab extends StatefulWidget {
   final void Function(Map<String, dynamic> track, String action)? onTrackAction;
   final VoidCallback? onCreatePlaylist;
   final void Function(String name, List<Map<String, dynamic>> tracks)? onImportOnlinePlaylist;
+  final void Function(int oldIndex, int newIndex)? onReorderQueue;
+  final ValueChanged<int>? onRemoveFromQueue;
+  final VoidCallback? onSaveQueueAsPlaylist;
   final ValueChanged<String>? onDeletePlaylist;
 
   const LibraryTab({
@@ -48,6 +51,9 @@ class LibraryTab extends StatefulWidget {
     this.onTrackAction,
     this.onCreatePlaylist,
     this.onImportOnlinePlaylist,
+    this.onReorderQueue,
+    this.onRemoveFromQueue,
+    this.onSaveQueueAsPlaylist,
     this.onDeletePlaylist,
   });
 
@@ -722,8 +728,10 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                                         ),
                                       ),
                                     )
-                                  : (_subTab <= 0 || _subTab == 5 || _subTab == 6 || _activeGroupName != null)
-                                      ? _buildTrackCollection(tracks, cs)
+                                  : (_subTab == 6 && _query.isEmpty)
+                                      ? _buildReorderableQueue(tracks, cs)
+                                      : (_subTab <= 0 || _subTab == 5 || _subTab == 6 || _activeGroupName != null)
+                                          ? _buildTrackCollection(tracks, cs)
                                       : _buildGrouped(
                                           tracks,
                                           switch (_subTab) {
@@ -861,6 +869,93 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           ),
         );
       },
+    );
+  }
+
+  Widget _buildReorderableQueue(List<Map<String, dynamic>> tracks, ColorScheme cs) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+          child: Row(
+            children: [
+              Text('${tracks.length} queued', style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              if (widget.onSaveQueueAsPlaylist != null)
+                SubtleSpringTap(
+                  onTap: widget.onSaveQueueAsPlaylist,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: cs.primary.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.playlist_add_rounded, size: 15, color: cs.primary),
+                        const SizedBox(width: 5),
+                        Text('Save as Playlist', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary)),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ReorderableListView.builder(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 180),
+            itemCount: tracks.length,
+            onReorder: (oldIndex, newIndex) => widget.onReorderQueue?.call(oldIndex, newIndex),
+            itemBuilder: (_, i) {
+              final t = tracks[i];
+              final path = t['path'] as String? ?? '$i';
+              final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
+              final isCur = path == widget.currentPath;
+              return Dismissible(
+                key: ValueKey('q_${path}_$i'),
+                direction: DismissDirection.endToStart,
+                onDismissed: (_) => widget.onRemoveFromQueue?.call(i),
+                background: Container(
+                  alignment: Alignment.centerRight,
+                  padding: const EdgeInsets.only(right: 20),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withValues(alpha: 0.24),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                ),
+                child: Material(
+                  color: isCur ? cs.primary.withValues(alpha: 0.12) : Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
+                  child: ListTile(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    leading: _buildArtWithOptionalDisc(artKey, 44, 12, isCur, cs),
+                    title: Text(
+                      t['title'] as String? ?? 'Unknown',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w600, color: isCur ? cs.primary : SwTheme.textPrimary),
+                    ),
+                    subtitle: Text(
+                      t['artist'] as String? ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary),
+                    ),
+                    trailing: ReorderableDragStartListener(
+                      index: i,
+                      child: const Icon(Icons.drag_handle_rounded, color: SwTheme.textMuted),
+                    ),
+                    onTap: () => _playFromSource(tracks, i, sourceTab: 6, sourceGroup: null),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 

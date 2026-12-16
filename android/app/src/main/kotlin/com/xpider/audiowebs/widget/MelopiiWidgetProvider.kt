@@ -9,10 +9,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.graphics.Shader
 import android.media.MediaMetadataRetriever
 import android.view.View
 import android.widget.RemoteViews
@@ -37,7 +40,8 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             opacity: Double,
             showArt: Boolean,
             showProgress: Boolean,
-            showControls: Boolean
+            showControls: Boolean,
+            accentArgb: Int = 0xFFC5C0FF.toInt()
         ) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("style", style)
@@ -46,6 +50,7 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
                 .putBoolean("showArt", showArt)
                 .putBoolean("showProgress", showProgress)
                 .putBoolean("showControls", showControls)
+                .putInt("accent", accentArgb)
                 .apply()
             updateAll(context)
         }
@@ -77,9 +82,65 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             }
         }
 
+        private fun renderDynamicBackground(style: String, cornerDp: Float, opacity: Float, accent: Int): Bitmap {
+            val w = 480
+            val h = 240
+            val rad = (cornerDp * 1.5f).coerceIn(12f, 64f)
+            val alpha = (opacity.coerceIn(0.3f, 1.0f) * 255).toInt()
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val rect = RectF(2f, 2f, w - 2f, h - 2f)
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+
+            when (style) {
+                "liquid" -> {
+                    val c1 = Color.argb((alpha * 0.42f).toInt(), 255, 255, 255)
+                    val c2 = Color.argb((alpha * 0.34f).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
+                    val c3 = Color.argb((alpha * 0.38f).toInt(), 140, 209, 230)
+                    fill.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(c1, c2, c3), null, Shader.TileMode.CLAMP)
+                    canvas.drawRoundRect(rect, rad, rad, fill)
+                    val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = 3f
+                        color = Color.argb(145, 255, 255, 255)
+                    }
+                    canvas.drawRoundRect(rect, rad, rad, rim)
+                }
+                "material_you" -> {
+                    val r = (Color.red(accent) * 0.32f + 20f).toInt().coerceIn(0, 255)
+                    val g = (Color.green(accent) * 0.32f + 20f).toInt().coerceIn(0, 255)
+                    val b = (Color.blue(accent) * 0.32f + 28f).toInt().coerceIn(0, 255)
+                    val c1 = Color.argb((alpha * 0.92f).toInt(), r, g, b)
+                    val c2 = Color.argb((alpha * 0.95f).toInt(), 18, 18, 28)
+                    fill.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), c1, c2, Shader.TileMode.CLAMP)
+                    canvas.drawRoundRect(rect, rad, rad, fill)
+                    val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = 2f
+                        color = Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    }
+                    canvas.drawRoundRect(rect, rad, rad, rim)
+                }
+                else -> {
+                    fill.color = Color.argb((alpha * 0.84f).toInt(), 21, 21, 32)
+                    canvas.drawRoundRect(rect, rad, rad, fill)
+                    val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = 2f
+                        color = Color.argb(55, 255, 255, 255)
+                    }
+                    canvas.drawRoundRect(rect, rad, rad, rim)
+                }
+            }
+            return bmp
+        }
+
         private fun buildRemoteViews(context: Context, layoutRes: Int, hasPrev: Boolean, hasProgress: Boolean): RemoteViews {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val style = prefs.getString("style", "frost") ?: "frost"
+            val corner = prefs.getFloat("corner", 26f)
+            val opacity = prefs.getFloat("opacity", 0.85f)
+            val accent = prefs.getInt("accent", 0xFFC5C0FF.toInt())
             val showArt = prefs.getBoolean("showArt", true)
             val showProgress = prefs.getBoolean("showProgress", true)
             val showControls = prefs.getBoolean("showControls", true)
@@ -90,13 +151,7 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             val progress = prefs.getInt("progress", 0)
 
             val views = RemoteViews(context.packageName, layoutRes)
-
-            val bgRes = when (style) {
-                "liquid" -> R.drawable.widget_bg_liquid
-                "material_you" -> R.drawable.widget_bg_material
-                else -> R.drawable.widget_bg_frost
-            }
-            views.setInt(R.id.widget_root, "setBackgroundResource", bgRes)
+            views.setImageViewBitmap(R.id.widget_bg_img, renderDynamicBackground(style, corner, opacity, accent))
             views.setTextViewText(R.id.widget_title, title)
             views.setTextViewText(R.id.widget_artist, artist)
             views.setImageViewResource(R.id.widget_play_pause, if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
