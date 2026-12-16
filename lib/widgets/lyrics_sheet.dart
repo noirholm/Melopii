@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../engine/player_state.dart';
-import '../theme/soundwebs_theme.dart';
+import '../theme/melopii_theme.dart';
 
 class _LyricLine {
   final int ms;
@@ -30,7 +30,7 @@ class LyricsSheet extends StatefulWidget {
 }
 
 class _LyricsSheetState extends State<LyricsSheet> {
-  static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  static const _channel = MethodChannel('com.nholm.melopii/system');
   final _scrollCtrl = ScrollController();
 
   String? _raw;

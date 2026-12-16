@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'soundwebs_ffi.dart';
+import 'melopii_ffi.dart';
 
 class PlayerTelemetry extends ChangeNotifier {
   final SoundWebsEngine _engine = SoundWebsEngine.instance;

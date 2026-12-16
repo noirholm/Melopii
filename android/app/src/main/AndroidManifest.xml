@@ -56,14 +56,14 @@
         </activity-alias>
 
         <service
-            android:name=".service.AudioWebsService"
+            android:name=".service.MelopiiService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
         <service
-            android:name=".tile.AudioWebsTileService"
+            android:name=".tile.MelopiiTileService"
             android:label="Melopii FX"
-            android:icon="@drawable/ic_tile_audiowebs"
+            android:icon="@drawable/ic_tile_melopii"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">
             <intent-filter>

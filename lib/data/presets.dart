@@ -9,7 +9,7 @@ const List<String> kEqBandLabels = [
 ];
 
 const List<EqPreset> kSoundWebsPresets = [
-  EqPreset('Xpider Default', [3.0, 3.0, 1.5, 0.0, 0.0, 0.0, 0.8, 0.0, 1.8, 3.0]),
+  EqPreset('Nholm Default', [3.0, 3.0, 1.5, 0.0, 0.0, 0.0, 0.8, 0.0, 1.8, 3.0]),
   EqPreset('Xpider Master', [5.5, 4.0, 2.5, 0.5, -0.5, 1.0, 2.5, 4.0, 5.0, 6.0]),
   EqPreset('Flat', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
   EqPreset('Bass Extreme', [10.0, 8.5, 6.0, 3.0, 0.0, -1.0, 0.0, 1.0, 2.5, 3.0]),

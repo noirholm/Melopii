@@ -1,4 +1,4 @@
-package com.xpider.audiowebs.widget
+package com.nholm.melopii.widget
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -19,8 +19,8 @@ import android.graphics.Shader
 import android.media.MediaMetadataRetriever
 import android.view.View
 import android.widget.RemoteViews
-import com.xpider.audiowebs.MainActivity
-import com.xpider.audiowebs.R
+import com.nholm.melopii.MainActivity
+import com.nholm.melopii.R
 
 open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val hasPrev: Boolean, private val hasProgress: Boolean) : AppWidgetProvider() {
 
@@ -187,7 +187,7 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
         }
 
         private fun mediaActionPending(context: Context, action: String, reqCode: Int): PendingIntent {
-            val intent = Intent("com.xpider.audiowebs.MEDIA_ACTION").apply {
+            val intent = Intent("com.nholm.melopii.MEDIA_ACTION").apply {
                 setPackage(context.packageName)
                 putExtra("action", action)
             }

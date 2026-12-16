@@ -1,4 +1,4 @@
-package com.xpider.audiowebs.service
+package com.nholm.melopii.service
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -13,16 +13,16 @@ import android.media.MediaMetadataRetriever
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
-import com.xpider.audiowebs.MainActivity
-import com.xpider.audiowebs.R
+import com.nholm.melopii.MainActivity
+import com.nholm.melopii.R
 
-class AudioWebsService : Service() {
+class MelopiiService : Service() {
     companion object {
-        private const val CHANNEL_ID = "soundwebs_playback"
+        private const val CHANNEL_ID = "melopii_playback"
         private const val NOTIF_ID = 5001
-        private const val ACTION_PREV = "com.xpider.audiowebs.ACTION_PREV"
-        private const val ACTION_PLAY_PAUSE = "com.xpider.audiowebs.ACTION_PLAY_PAUSE"
-        private const val ACTION_NEXT = "com.xpider.audiowebs.ACTION_NEXT"
+        private const val ACTION_PREV = "com.nholm.melopii.ACTION_PREV"
+        private const val ACTION_PLAY_PAUSE = "com.nholm.melopii.ACTION_PLAY_PAUSE"
+        private const val ACTION_NEXT = "com.nholm.melopii.ACTION_NEXT"
     }
 
     private var mediaSession: MediaSession? = null
@@ -46,19 +46,26 @@ class AudioWebsService : Service() {
                 override fun onPause() = broadcastAction("play_pause")
                 override fun onSkipToNext() = broadcastAction("next")
                 override fun onSkipToPrevious() = broadcastAction("prev")
+                override fun onSeekTo(pos: Long) {
+                    sendBroadcast(Intent("com.nholm.melopii.MEDIA_ACTION").apply {
+                        setPackage(packageName)
+                        putExtra("action", "seek")
+                        putExtra("posMs", pos)
+                    })
+                }
             })
         }
     }
 
     private fun broadcastAction(action: String) {
-        sendBroadcast(Intent("com.xpider.audiowebs.MEDIA_ACTION").apply {
+        sendBroadcast(Intent("com.nholm.melopii.MEDIA_ACTION").apply {
             setPackage(packageName)
             putExtra("action", action)
         })
     }
 
     private fun actionPendingIntent(act: String, reqCode: Int): PendingIntent {
-        val intent = Intent(this, AudioWebsService::class.java).apply { action = act }
+        val intent = Intent(this, MelopiiService::class.java).apply { action = act }
         return PendingIntent.getService(
             this, reqCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -76,6 +83,8 @@ class AudioWebsService : Service() {
         val artist = intent?.getStringExtra("artist") ?: "Nholm Rust DSP Engine"
         val playing = intent?.getBooleanExtra("playing", false) ?: false
         val path = intent?.getStringExtra("path")
+        val durationMs = intent?.getLongExtra("durationMs", -1L) ?: -1L
+        val posMs = intent?.getLongExtra("posMs", -1L) ?: -1L
 
         if (path != null && path != lastArtPath) {
             lastArtPath = path
@@ -89,6 +98,7 @@ class AudioWebsService : Service() {
             val meta = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+            if (durationMs > 0) meta.putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
             lastArtBitmap?.let { meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
             setMetadata(meta.build())
             setPlaybackState(
@@ -96,12 +106,14 @@ class AudioWebsService : Service() {
                     .setActions(
                         PlaybackState.ACTION_PLAY or
                             PlaybackState.ACTION_PAUSE or
+                            PlaybackState.ACTION_PLAY_PAUSE or
+                            PlaybackState.ACTION_SEEK_TO or
                             PlaybackState.ACTION_SKIP_TO_NEXT or
                             PlaybackState.ACTION_SKIP_TO_PREVIOUS
                     )
                     .setState(
                         if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                        PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                        if (posMs >= 0) posMs else PlaybackState.PLAYBACK_POSITION_UNKNOWN,
                         1.0f
                     )
                     .build()
@@ -117,7 +129,7 @@ class AudioWebsService : Service() {
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(artist)
-            .setSmallIcon(R.drawable.ic_tile_audiowebs)
+            .setSmallIcon(R.drawable.ic_tile_melopii)
             .setLargeIcon(lastArtBitmap)
             .setContentIntent(pi)
             .setOngoing(playing)
@@ -150,6 +162,10 @@ class AudioWebsService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun loadArtBitmap(path: String): Bitmap? {
+        val customFile = java.io.File(java.io.File(filesDir, "custom_covers"), "${path.hashCode()}.jpg")
+        if (customFile.exists()) {
+            runCatching { BitmapFactory.decodeFile(customFile.absolutePath) }.getOrNull()?.let { return it }
+        }
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(path)

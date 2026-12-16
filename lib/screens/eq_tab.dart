@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/presets.dart';
 import '../engine/player_state.dart';
-import '../theme/soundwebs_theme.dart';
+import '../theme/melopii_theme.dart';
 import '../widgets/eq_curve_painter.dart';
 import '../widgets/rotary_knob.dart';
 import '../widgets/sw_menu.dart';

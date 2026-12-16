@@ -569,7 +569,7 @@ impl DspPipeline {
 
             // Clean Sound Boost (gentle upward loudness + smooth tanh soft-saturation, never clips)
             if self.sound_boost {
-                let drive = 1.55;
+                let drive = 1.55_f64;
                 let norm = 1.0 / drive.tanh();
                 l = (l * drive).tanh() * norm * 1.12;
                 r = (r * drive).tanh() * norm * 1.12;

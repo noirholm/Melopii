@@ -97,6 +97,7 @@ class SoundWebsEngine {
   late final _BoolDart _setMono;
   late final _F32Dart _setTempo;
   late final _U32Dart _setCrossfadeMs;
+  late final _U32Dart _setBufferMs;
   late final _U32RetDart _getChannels;
   late final _U32RetDart _getBits;
   late final _GetStrBufDart _getCurrentFile;
@@ -110,7 +111,7 @@ class SoundWebsEngine {
 
   SoundWebsEngine._internal() {
     DynamicLibrary.open('libc++_shared.so');
-    _lib = DynamicLibrary.open('libsoundwebs_engine.so');
+    _lib = DynamicLibrary.open('libmelopii_engine.so');
     _init = _lib.lookupFunction<_VoidC, _VoidDart>('sw_init');
     _playFile = _lib.lookupFunction<_StrC, _StrDart>('sw_play_file');
     _setNextFile = _lib.lookupFunction<_StrC, _StrDart>('sw_set_next_file');
@@ -140,6 +141,7 @@ class SoundWebsEngine {
     _setMono = _lib.lookupFunction<_BoolC, _BoolDart>('sw_set_mono');
     _setTempo = _lib.lookupFunction<_F32C, _F32Dart>('sw_set_tempo');
     _setCrossfadeMs = _lib.lookupFunction<_U32C, _U32Dart>('sw_set_crossfade_ms');
+    _setBufferMs = _lib.lookupFunction<_U32C, _U32Dart>('sw_set_buffer_ms');
     _getChannels = _lib.lookupFunction<_U32RetC, _U32RetDart>('sw_get_channels');
     _getBits = _lib.lookupFunction<_U32RetC, _U32RetDart>('sw_get_bits_per_sample');
     _getCurrentFile = _lib.lookupFunction<_GetStrBufC, _GetStrBufDart>('sw_get_current_file');
@@ -228,6 +230,7 @@ class SoundWebsEngine {
   void setMono(bool enabled) => _setMono(enabled);
   void setTempo(double tempo) => _setTempo(tempo.clamp(0.5, 2.0));
   void setCrossfadeMs(int ms) => _setCrossfadeMs(ms.clamp(0, 10000));
+  void setBufferMs(int ms) => _setBufferMs(ms.clamp(10, 200));
   int get channels => _getChannels();
   int get bitsPerSample => _getBits();
 

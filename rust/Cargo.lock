@@ -167,6 +167,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "melopii_engine"
+version = "5.0.0"
+dependencies = [
+ "android_logger",
+ "log",
+ "oboe",
+ "once_cell",
+ "parking_lot",
+ "symphonia",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -338,18 +350,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "soundwebs_engine"
-version = "5.0.0"
-dependencies = [
- "android_logger",
- "log",
- "oboe",
- "once_cell",
- "parking_lot",
- "symphonia",
-]
 
 [[package]]
 name = "symphonia"

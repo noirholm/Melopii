@@ -1,15 +1,15 @@
-package com.xpider.audiowebs.tile
+package com.nholm.melopii.tile
 
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import com.xpider.audiowebs.GlobalDspHelper
-import com.xpider.audiowebs.MainActivity
+import com.nholm.melopii.GlobalDspHelper
+import com.nholm.melopii.MainActivity
 import org.json.JSONArray
 
-class AudioWebsTileService : TileService() {
+class MelopiiTileService : TileService() {
 
     private fun refreshTile() {
         val prefs = getSharedPreferences("melopii_widget", Context.MODE_PRIVATE)
@@ -55,7 +55,7 @@ class AudioWebsTileService : TileService() {
         val rev = prefs.getInt("global_rev", 0)
 
         GlobalDspHelper.instance.applyGlobal(next, bands, bass, virt, loud, rev)
-        sendBroadcast(Intent("com.xpider.audiowebs.GLOBAL_FX_TOGGLED").apply {
+        sendBroadcast(Intent("com.nholm.melopii.GLOBAL_FX_TOGGLED").apply {
             setPackage(packageName)
             putExtra("enabled", next)
         })

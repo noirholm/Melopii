@@ -15,7 +15,7 @@ class AlbumArtCache {
   static final AlbumArtCache instance = AlbumArtCache._();
   AlbumArtCache._();
 
-  static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  static const _channel = MethodChannel('com.nholm.melopii/system');
   static const int _maxEntries = 140;
 
   final LinkedHashMap<String, Uint8List?> _cache = LinkedHashMap();

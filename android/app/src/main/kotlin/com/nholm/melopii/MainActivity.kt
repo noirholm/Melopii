@@ -1,4 +1,4 @@
-package com.xpider.audiowebs
+package com.nholm.melopii
 
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -24,8 +24,8 @@ import java.net.URL
 import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONObject
-import com.xpider.audiowebs.service.AudioWebsService
-import com.xpider.audiowebs.widget.BaseMelopiiWidgetProvider
+import com.nholm.melopii.service.MelopiiService
+import com.nholm.melopii.widget.BaseMelopiiWidgetProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -35,19 +35,22 @@ class MainActivity : FlutterActivity() {
         init {
             try {
                 System.loadLibrary("c++_shared")
-                System.loadLibrary("soundwebs_engine")
+                System.loadLibrary("melopii_engine")
             } catch (_: Throwable) {}
         }
     }
 
-    private val CHANNEL = "com.xpider.audiowebs/system"
+    private val CHANNEL = "com.nholm.melopii/system"
     private var methodChannel: MethodChannel? = null
     private lateinit var autoEqHelper: AutoEqHelper
     private lateinit var visPackHelper: VisPackHelper
     private lateinit var onlineMusicHelper: OnlineMusicHelper
     private val globalDspHelper = GlobalDspHelper.instance
     private var pendingLyricsResult: MethodChannel.Result? = null
+    private var pendingCoverResult: MethodChannel.Result? = null
+    private var pendingCoverPath: String? = null
     private val REQ_PICK_LYRICS = 7001
+    private val REQ_PICK_COVER = 7002
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -64,6 +67,29 @@ class MainActivity : FlutterActivity() {
             try {
                 val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText()
                 res.success(text)
+            } catch (_: Exception) {
+                res.success(null)
+            }
+        } else if (requestCode == REQ_PICK_COVER) {
+            val res = pendingCoverResult
+            val targetPath = pendingCoverPath
+            pendingCoverResult = null
+            pendingCoverPath = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (res == null) return
+            if (uri == null || targetPath == null) {
+                res.success(null)
+                return
+            }
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val dir = File(filesDir, "custom_covers").apply { if (!exists()) mkdirs() }
+                    File(dir, "${targetPath.hashCode()}.jpg").writeBytes(bytes)
+                    res.success(bytes)
+                } else {
+                    res.success(null)
+                }
             } catch (_: Exception) {
                 res.success(null)
             }
@@ -117,7 +143,7 @@ class MainActivity : FlutterActivity() {
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel = ch
 
-        val filter = IntentFilter("com.xpider.audiowebs.MEDIA_ACTION")
+        val filter = IntentFilter("com.nholm.melopii.MEDIA_ACTION")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(mediaActionReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
@@ -223,11 +249,15 @@ class MainActivity : FlutterActivity() {
                     val artist = call.argument<String>("artist") ?: "Nholm Audio Engine"
                     val playing = call.argument<Boolean>("playing") ?: false
                     val path = call.argument<String>("path")
-                    val intent = Intent(this, AudioWebsService::class.java).apply {
+                    val durationMs = (call.argument<Number>("durationMs")?.toLong()) ?: -1L
+                    val posMs = (call.argument<Number>("posMs")?.toLong()) ?: -1L
+                    val intent = Intent(this, MelopiiService::class.java).apply {
                         putExtra("title", title)
                         putExtra("artist", artist)
                         putExtra("playing", playing)
                         if (path != null) putExtra("path", path)
+                        if (durationMs > 0) putExtra("durationMs", durationMs)
+                        if (posMs >= 0) putExtra("posMs", posMs)
                     }
                     startForegroundService(intent)
                     BaseMelopiiWidgetProvider.updatePlaybackState(this, title, artist, playing, path)
@@ -310,13 +340,13 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "isLauncherIconVisible" -> {
-                    val cn = ComponentName(this, "com.xpider.audiowebs.LauncherAlias")
+                    val cn = ComponentName(this, "com.nholm.melopii.LauncherAlias")
                     val state = packageManager.getComponentEnabledSetting(cn)
                     result.success(state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
                 }
                 "setLauncherIconVisible" -> {
                     val visible = call.argument<Boolean>("visible") ?: true
-                    val cn = ComponentName(this, "com.xpider.audiowebs.LauncherAlias")
+                    val cn = ComponentName(this, "com.nholm.melopii.LauncherAlias")
                     packageManager.setComponentEnabledSetting(
                         cn,
                         if (visible) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
@@ -353,6 +383,39 @@ class MainActivity : FlutterActivity() {
                     }
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, REQ_PICK_LYRICS)
+                }
+                "pickCoverImage" -> {
+                    pendingCoverResult = result
+                    pendingCoverPath = call.argument<String>("path")
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/*"
+                    }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, REQ_PICK_COVER)
+                }
+                "loadTagOverrides" -> {
+                    val f = File(filesDir, "tag_overrides.json")
+                    result.success(if (f.exists()) f.readText() else "{}")
+                }
+                "saveTrackMetadata" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    val title = call.argument<String>("title") ?: ""
+                    val artist = call.argument<String>("artist") ?: ""
+                    val album = call.argument<String>("album") ?: ""
+                    val genre = call.argument<String>("genre") ?: ""
+                    val f = File(filesDir, "tag_overrides.json")
+                    val root = if (f.exists()) runCatching { JSONObject(f.readText()) }.getOrElse { JSONObject() } else JSONObject()
+                    if (path.isNotEmpty()) {
+                        root.put(path, JSONObject().apply {
+                            put("title", title)
+                            put("artist", artist)
+                            put("album", album)
+                            put("genre", genre)
+                        })
+                        f.writeText(root.toString())
+                    }
+                    result.success(true)
                 }
                 "loadUserPresets" -> result.success(loadUserPresets())
                 "saveUserPreset" -> {
@@ -424,6 +487,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extractAlbumArt(path: String): ByteArray? {
+        val customFile = File(File(filesDir, "custom_covers"), "${path.hashCode()}.jpg")
+        if (customFile.exists()) {
+            runCatching { return customFile.readBytes() }
+        }
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(path)

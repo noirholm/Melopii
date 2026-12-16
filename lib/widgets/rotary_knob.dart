@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../theme/soundwebs_theme.dart';
+import '../theme/melopii_theme.dart';
 
 class RotaryKnob extends StatefulWidget {
   final String label;

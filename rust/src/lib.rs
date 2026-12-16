@@ -12,7 +12,7 @@ pub static PLAYER: Lazy<AudioPlayer> = Lazy::new(|| {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
-            .with_tag("SoundWebs_Rust"),
+            .with_tag("Melopii_Nholm"),
     );
     AudioPlayer::new()
 });
@@ -221,6 +221,11 @@ pub extern "C" fn sw_set_tempo(tempo: f32) {
 #[no_mangle]
 pub extern "C" fn sw_set_crossfade_ms(ms: u32) {
     PLAYER.shared.crossfade_ms.store(ms.min(10000), Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn sw_set_buffer_ms(ms: u32) {
+    PLAYER.shared.buffer_ms.store(ms.clamp(10, 200), Ordering::Relaxed);
 }
 
 #[no_mangle]

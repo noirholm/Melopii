@@ -10,11 +10,11 @@ import 'data/milk_presets_100.dart';
 import 'data/presets.dart';
 import 'engine/art_cache.dart';
 import 'engine/player_state.dart';
-import 'engine/soundwebs_ffi.dart';
+import 'engine/melopii_ffi.dart';
 import 'screens/eq_tab.dart';
 import 'screens/library_tab.dart';
 import 'screens/settings_tab.dart';
-import 'theme/soundwebs_theme.dart';
+import 'theme/melopii_theme.dart';
 import 'widgets/lyrics_sheet.dart';
 import 'widgets/milk_visualizer.dart';
 import 'widgets/morphing_player.dart';
@@ -94,7 +94,7 @@ class MelopiiShell extends StatefulWidget {
 
 class _MelopiiShellState extends State<MelopiiShell>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  static const _channel = MethodChannel('com.nholm.melopii/system');
   final _engine = SoundWebsEngine.instance;
   final _telemetry = PlayerTelemetry();
   final _libraryKey = GlobalKey<LibraryTabState>();
@@ -136,7 +136,7 @@ class _MelopiiShellState extends State<MelopiiShell>
   List<double> _waveformBars = List.filled(72, 0.25);
 
   bool _master = true;
-  String _presetName = 'Xpider Default';
+  String _presetName = 'Nholm Default';
   double _preamp = 0.0;
   final List<double> _bands = List.of(kSoundWebsPresets.first.gains);
   bool _toneEnabled = true;
@@ -874,8 +874,25 @@ class _MelopiiShellState extends State<MelopiiShell>
   Future<void> _scanLibrary() async {
     try {
       final res = await _channel.invokeMethod<List<dynamic>>('scanAudioTracks');
+      final tagRaw = await _channel.invokeMethod<String>('loadTagOverrides');
+      Map<String, dynamic> tagOverrides = {};
+      if (tagRaw != null && tagRaw.isNotEmpty) {
+        try {
+          tagOverrides = jsonDecode(tagRaw) as Map<String, dynamic>;
+        } catch (_) {}
+      }
       if (res != null && mounted) {
-        final list = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        final list = res.map((e) {
+          final m = Map<String, dynamic>.from(e as Map);
+          final ov = tagOverrides[m['path']] as Map<String, dynamic>?;
+          if (ov != null) {
+            if ((ov['title'] as String? ?? '').isNotEmpty) m['title'] = ov['title'];
+            if ((ov['artist'] as String? ?? '').isNotEmpty) m['artist'] = ov['artist'];
+            if ((ov['album'] as String? ?? '').isNotEmpty) m['album'] = ov['album'];
+            if ((ov['genre'] as String? ?? '').isNotEmpty) m['genre'] = ov['genre'];
+          }
+          return m;
+        }).toList();
         setState(() {
           _library = list;
           if (_queue.isEmpty) _queue = list;
@@ -1037,6 +1054,8 @@ class _MelopiiShellState extends State<MelopiiShell>
         'artist': t['artist'] ?? 'Nholm Audio Engine',
         'playing': playing,
         'path': t['path'],
+        'durationMs': (t['durationMs'] as num?)?.toInt() ?? _telemetry.durationMs,
+        'posMs': _telemetry.positionMs,
       });
     } catch (_) {}
   }
@@ -1427,6 +1446,109 @@ class _MelopiiShellState extends State<MelopiiShell>
     );
   }
 
+  Future<void> _editTagsDialog(Map<String, dynamic> track) async {
+    final path = track['path'] as String? ?? '';
+    if (path.isEmpty) return;
+    final titleCtrl = TextEditingController(text: track['title'] as String? ?? '');
+    final artistCtrl = TextEditingController(text: track['artist'] as String? ?? '');
+    final albumCtrl = TextEditingController(text: track['album'] as String? ?? '');
+    final genreCtrl = TextEditingController(text: track['genre'] as String? ?? '');
+    Uint8List? pickedCover;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDlg) => AlertDialog(
+          backgroundColor: const Color(0xFF171722),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: const Text('Edit Tags & Cover', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GestureDetector(
+                  onTap: () async {
+                    final bytes = await _channel.invokeMethod<Uint8List>('pickCoverImage', {'path': path});
+                    if (bytes != null && bytes.isNotEmpty) {
+                      setDlg(() => pickedCover = bytes);
+                    }
+                  },
+                  child: Container(
+                    width: 96,
+                    height: 96,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: pickedCover != null
+                        ? Image.memory(pickedCover!, fit: BoxFit.cover)
+                        : Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              TrackArtThumbnail(path: path, size: 96, radius: 20),
+                              Container(
+                                color: Colors.black.withValues(alpha: 0.35),
+                                child: const Icon(Icons.add_photo_alternate_rounded, color: Colors.white, size: 28),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
+                TextField(controller: artistCtrl, decoration: const InputDecoration(labelText: 'Artist')),
+                TextField(controller: albumCtrl, decoration: const InputDecoration(labelText: 'Album')),
+                TextField(controller: genreCtrl, decoration: const InputDecoration(labelText: 'Genre')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dlgCtx), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                final nt = titleCtrl.text.trim();
+                final na = artistCtrl.text.trim();
+                final nal = albumCtrl.text.trim();
+                final ng = genreCtrl.text.trim();
+                await _channel.invokeMethod('saveTrackMetadata', {
+                  'path': path,
+                  'title': nt,
+                  'artist': na,
+                  'album': nal,
+                  'genre': ng,
+                });
+                AlbumArtCache.instance.clear();
+                if (!mounted) return;
+                setState(() {
+                  for (final list in [_library, _queue]) {
+                    for (final item in list) {
+                      if (item['path'] == path) {
+                        if (nt.isNotEmpty) item['title'] = nt;
+                        if (na.isNotEmpty) item['artist'] = na;
+                        if (nal.isNotEmpty) item['album'] = nal;
+                        if (ng.isNotEmpty) item['genre'] = ng;
+                      }
+                    }
+                  }
+                  if (pickedCover != null &&
+                      _queueIndex >= 0 &&
+                      _queueIndex < _queue.length &&
+                      _queue[_queueIndex]['path'] == path) {
+                    _albumArt = pickedCover;
+                    widget.onArtChanged(pickedCover, _dynamicColors, _customAccentArgb);
+                  }
+                });
+                if (dlgCtx.mounted) Navigator.pop(dlgCtx);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _handleTrackAction(Map<String, dynamic> track, String action) {
     switch (action) {
       case 'play_next':
@@ -1460,6 +1582,8 @@ class _MelopiiShellState extends State<MelopiiShell>
         }
       case 'info':
         _openAudioInfoSheet();
+      case 'edit_tags':
+        _editTagsDialog(track);
       case 'goto_album':
         final alb = track['album'] as String? ?? '';
         final albQueue = _library.where((e) => e['album'] == alb).toList();
@@ -2118,6 +2242,7 @@ class _MelopiiShellState extends State<MelopiiShell>
                     },
                     onBufferSizeChanged: (v) {
                       setState(() => _bufferSizeMs = v);
+                      _engine.setBufferMs(v);
                       _scheduleSaveState();
                     },
                     onResamplerQualityChanged: (q) {
@@ -2204,7 +2329,7 @@ class _MelopiiShellState extends State<MelopiiShell>
                     onResetDefaults: () {
                       setState(() {
                         _master = true;
-                        _presetName = 'Xpider Default';
+                        _presetName = 'Nholm Default';
                         _preamp = 0.0;
                         for (int i = 0; i < 10; i++) {
                           _bands[i] = kSoundWebsPresets.first.gains[i];

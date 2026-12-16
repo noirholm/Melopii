@@ -1,10 +1,10 @@
 [package]
-name = "soundwebs_engine"
+name = "melopii_engine"
 version = "5.0.0"
 edition = "2021"
 
 [lib]
-name = "soundwebs_engine"
+name = "melopii_engine"
 crate-type = ["cdylib"]
 
 [dependencies]

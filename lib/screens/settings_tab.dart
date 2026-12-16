@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/presets.dart';
 import '../engine/art_cache.dart';
-import '../theme/soundwebs_theme.dart';
+import '../theme/melopii_theme.dart';
 import '../widgets/morphing_player.dart';
 import '../widgets/wave_seekbar.dart';
 import 'library_tab.dart';
@@ -1730,7 +1730,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       const SizedBox(height: 10),
                       SubtleSpringTap(
                         onTap: () async {
-                          const ch = MethodChannel('com.xpider.audiowebs/system');
+                          const ch = MethodChannel('com.nholm.melopii/system');
                           final raw = await ch.invokeMethod<List<dynamic>>('getInstalledMediaApps');
                           if (!ctx.mounted || raw == null) return;
                           final apps = raw.map((e) => Map<String, String>.from(e as Map)).toList();

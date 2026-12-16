@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../engine/art_cache.dart';
 import '../engine/player_state.dart';
-import '../theme/soundwebs_theme.dart';
+import '../theme/melopii_theme.dart';
 import '../widgets/sw_menu.dart';
 
 enum LibraryViewStyle {
@@ -74,7 +74,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   bool _selectionMode = false;
   final Set<String> _selectedPaths = {};
   final Map<String, GlobalKey> _trackItemKeys = {};
-  static const _channel = MethodChannel('com.xpider.audiowebs/system');
+  static const _channel = MethodChannel('com.nholm.melopii/system');
   static final ValueNotifier<(int, int)?> spotifyProgress = ValueNotifier(null);
   final TextEditingController _onlineSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _onlineResults = const [];
@@ -1663,23 +1663,23 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                         }),
                       ),
                       _paActionRow(
+                        _paActionTile(Icons.edit_rounded, 'Edit Tags', () {
+                          Navigator.pop(ctx);
+                          widget.onTrackAction?.call(track, 'edit_tags');
+                        }),
                         _paActionTile(Icons.info_outline_rounded, 'Info/Tags', () {
                           Navigator.pop(ctx);
                           widget.onTrackAction?.call(track, 'info');
                         }),
+                      ),
+                      _paActionRow(
                         _paActionTile(Icons.mic_none_rounded, 'Artist', () {
                           Navigator.pop(ctx);
                           widget.onTrackAction?.call(track, 'goto_artist');
                         }),
-                      ),
-                      _paActionRow(
                         _paActionTile(Icons.album_outlined, 'Album', () {
                           Navigator.pop(ctx);
                           widget.onTrackAction?.call(track, 'goto_album');
-                        }),
-                        _paActionTile(Icons.folder_outlined, 'Folder', () {
-                          Navigator.pop(ctx);
-                          widget.onTrackAction?.call(track, 'goto_folder');
                         }),
                       ),
                     ],
