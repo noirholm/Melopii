@@ -191,6 +191,12 @@ class _MelopiiShellState extends State<MelopiiShell>
   String _detectedDeviceId = 'out_device_speaker';
   final Map<String, SmartProfile> _smartCustomProfiles = {};
   int _customAccentArgb = 0xFFC5C0FF;
+  String _widgetStyle = 'frost';
+  double _widgetCornerRadius = 26.0;
+  double _widgetOpacity = 0.85;
+  bool _widgetShowArt = true;
+  bool _widgetShowProgress = true;
+  bool _widgetShowControls = true;
 
   bool _dvcEnabled = true;
   bool _replayGainEnabled = false;
@@ -421,6 +427,12 @@ class _MelopiiShellState extends State<MelopiiShell>
         _bufferSizeMs = (m['bufferSizeMs'] as num?)?.toInt() ?? _bufferSizeMs;
         _resamplerQuality = m['resamplerQuality'] as String? ?? _resamplerQuality;
         _customAccentArgb = (m['customAccentArgb'] as num?)?.toInt() ?? _customAccentArgb;
+        _widgetStyle = m['widgetStyle'] as String? ?? _widgetStyle;
+        _widgetCornerRadius = (m['widgetCornerRadius'] as num?)?.toDouble() ?? _widgetCornerRadius;
+        _widgetOpacity = (m['widgetOpacity'] as num?)?.toDouble() ?? _widgetOpacity;
+        _widgetShowArt = m['widgetShowArt'] as bool? ?? _widgetShowArt;
+        _widgetShowProgress = m['widgetShowProgress'] as bool? ?? _widgetShowProgress;
+        _widgetShowControls = m['widgetShowControls'] as bool? ?? _widgetShowControls;
         _shuffle = m['shuffle'] as bool? ?? _shuffle;
         _repeatMode = (m['repeatMode'] as num?)?.toInt() ?? _repeatMode;
         _lastPlayedPath = m['lastPath'] as String?;
@@ -524,6 +536,12 @@ class _MelopiiShellState extends State<MelopiiShell>
         'bufferSizeMs': _bufferSizeMs,
         'resamplerQuality': _resamplerQuality,
         'customAccentArgb': _customAccentArgb,
+        'widgetStyle': _widgetStyle,
+        'widgetCornerRadius': _widgetCornerRadius,
+        'widgetOpacity': _widgetOpacity,
+        'widgetShowArt': _widgetShowArt,
+        'widgetShowProgress': _widgetShowProgress,
+        'widgetShowControls': _widgetShowControls,
         'shuffle': _shuffle,
         'repeatMode': _repeatMode,
         'lastPath': curPath,
@@ -728,6 +746,20 @@ class _MelopiiShellState extends State<MelopiiShell>
     _engine.setTone(_bass, _treble, _balance, _toneEnabled);
     _engine.setVirtualization(_virtualization);
     _syncGlobalDsp();
+  }
+
+  Future<void> _syncWidgets() async {
+    _scheduleSaveState();
+    try {
+      await _channel.invokeMethod('updateWidgets', {
+        'style': _widgetStyle,
+        'cornerRadius': _widgetCornerRadius,
+        'opacity': _widgetOpacity,
+        'showArt': _widgetShowArt,
+        'showProgress': _widgetShowProgress,
+        'showControls': _widgetShowControls,
+      });
+    } catch (_) {}
   }
 
   Future<void> _syncGlobalDsp() async {
@@ -1876,6 +1908,30 @@ class _MelopiiShellState extends State<MelopiiShell>
                     detectedDeviceId: _detectedDeviceId,
                     smartCustomProfiles: _smartCustomProfiles,
                     customAccentArgb: _customAccentArgb,
+                    widgetStyle: _widgetStyle,
+                    widgetCornerRadius: _widgetCornerRadius,
+                    widgetOpacity: _widgetOpacity,
+                    widgetShowArt: _widgetShowArt,
+                    widgetShowProgress: _widgetShowProgress,
+                    widgetShowControls: _widgetShowControls,
+                    onWidgetConfigChanged: ({
+                      String? style,
+                      double? cornerRadius,
+                      double? opacity,
+                      bool? showArt,
+                      bool? showProgress,
+                      bool? showControls,
+                    }) {
+                      setState(() {
+                        if (style != null) _widgetStyle = style;
+                        if (cornerRadius != null) _widgetCornerRadius = cornerRadius;
+                        if (opacity != null) _widgetOpacity = opacity;
+                        if (showArt != null) _widgetShowArt = showArt;
+                        if (showProgress != null) _widgetShowProgress = showProgress;
+                        if (showControls != null) _widgetShowControls = showControls;
+                      });
+                      _syncWidgets();
+                    },
                     dvcEnabled: _dvcEnabled,
                     replayGainEnabled: _replayGainEnabled,
                     fadeOnPlayPause: _fadeOnPlayPause,

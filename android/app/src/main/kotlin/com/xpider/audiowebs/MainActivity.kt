@@ -25,6 +25,7 @@ import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONObject
 import com.xpider.audiowebs.service.AudioWebsService
+import com.xpider.audiowebs.widget.BaseMelopiiWidgetProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -229,7 +230,33 @@ class MainActivity : FlutterActivity() {
                         if (path != null) putExtra("path", path)
                     }
                     startForegroundService(intent)
+                    BaseMelopiiWidgetProvider.updatePlaybackState(this, title, artist, playing, path)
                     result.success(true)
+                }
+                "updateWidgets" -> {
+                    val style = call.argument<String>("style") ?: "frost"
+                    val corner = call.argument<Double>("cornerRadius") ?: 26.0
+                    val opacity = call.argument<Double>("opacity") ?: 0.85
+                    val showArt = call.argument<Boolean>("showArt") ?: true
+                    val showProgress = call.argument<Boolean>("showProgress") ?: true
+                    val showControls = call.argument<Boolean>("showControls") ?: true
+                    BaseMelopiiWidgetProvider.saveConfigAndUpdate(this, style, corner, opacity, showArt, showProgress, showControls)
+                    result.success(true)
+                }
+                "getInstalledMediaApps" -> {
+                    Thread {
+                        val pm = packageManager
+                        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        val resolved = pm.queryIntentActivities(intent, 0)
+                        val seen = HashSet<String>()
+                        val apps = resolved.mapNotNull { ri ->
+                            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                            if (pkg == packageName || !seen.add(pkg)) return@mapNotNull null
+                            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                            mapOf("package" to pkg, "label" to label)
+                        }.sortedBy { it["label"]?.lowercase() }
+                        runOnUiThread { result.success(apps) }
+                    }.start()
                 }
                 "setCallRingBoost" -> {
                     val enable = call.argument<Boolean>("enable") ?: false

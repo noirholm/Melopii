@@ -108,6 +108,21 @@ class SettingsTab extends StatefulWidget {
   final Map<String, SmartProfile> smartCustomProfiles;
   final int customAccentArgb;
 
+  final String widgetStyle; // 'liquid', 'frost', 'material_you'
+  final double widgetCornerRadius;
+  final double widgetOpacity;
+  final bool widgetShowArt;
+  final bool widgetShowProgress;
+  final bool widgetShowControls;
+  final void Function({
+    String? style,
+    double? cornerRadius,
+    double? opacity,
+    bool? showArt,
+    bool? showProgress,
+    bool? showControls,
+  })? onWidgetConfigChanged;
+
   final bool visEnabled;
   final double visOpacity;
   final bool launcherIconVisible;
@@ -228,6 +243,13 @@ class SettingsTab extends StatefulWidget {
     this.detectedDeviceId = 'out_device_speaker',
     this.smartCustomProfiles = const {},
     this.customAccentArgb = 0xFFC5C0FF,
+    this.widgetStyle = 'frost',
+    this.widgetCornerRadius = 26.0,
+    this.widgetOpacity = 0.85,
+    this.widgetShowArt = true,
+    this.widgetShowProgress = true,
+    this.widgetShowControls = true,
+    this.onWidgetConfigChanged,
     required this.visEnabled,
     required this.visOpacity,
     required this.launcherIconVisible,
@@ -767,6 +789,16 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
+          // 4b. Home Widgets Studio (Liquid Glass, Frost Glass, Material You • 4x1, 4x2, 2x2)
+          _catTile(
+            context,
+            icon: Icons.widgets_rounded,
+            tint: const Color(0xFF9BF6FF),
+            title: 'Home Widgets',
+            subtitle: 'Liquid Glass • Frost Glass • Material You (4x1, 4x2, 2x2)',
+            onTap: () => _openWidgetStudioPage(context),
+          ),
+
           // 5. Visualizers
           _catTile(
             context,
@@ -1005,6 +1037,260 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _openWidgetStudioPage(BuildContext context) {
+    String previewRatio = '4x2';
+    _openChildPage(
+      context,
+      'Home Widgets Studio',
+      (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final cs = Theme.of(ctx).colorScheme;
+          final wStyle = widget.widgetStyle;
+          final wRad = widget.widgetCornerRadius;
+          final wOp = widget.widgetOpacity;
+
+          BoxDecoration previewDeco() {
+            if (wStyle == 'liquid') {
+              return BoxDecoration(
+                borderRadius: BorderRadius.circular(wRad),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.30 * wOp),
+                    cs.primary.withValues(alpha: 0.22 * wOp),
+                    cs.secondary.withValues(alpha: 0.24 * wOp),
+                  ],
+                ),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.45), width: 1.4),
+                boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.22), blurRadius: 20)],
+              );
+            } else if (wStyle == 'material_you') {
+              return BoxDecoration(
+                borderRadius: BorderRadius.circular(wRad),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.alphaBlend(cs.primary.withValues(alpha: 0.35), const Color(0xFF1A1A26)).withValues(alpha: wOp),
+                    Color.alphaBlend(cs.secondary.withValues(alpha: 0.25), const Color(0xFF12121A)).withValues(alpha: wOp),
+                  ],
+                ),
+                border: Border.all(color: cs.primary.withValues(alpha: 0.35), width: 1.0),
+              );
+            }
+            return BoxDecoration(
+              borderRadius: BorderRadius.circular(wRad),
+              color: const Color(0xFF151520).withValues(alpha: (0.82 * wOp).clamp(0.25, 0.98)),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 1.0),
+            );
+          }
+
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 48),
+            children: [
+              // Live Interactive Widget Preview
+              GlassSurface(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('LIVE WIDGET PREVIEW', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                        const Spacer(),
+                        for (final r in ['4x1', '4x2', '2x2'])
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: GestureDetector(
+                              onTap: () => setLocal(() => previewRatio = r),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: previewRatio == r ? cs.primary.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(r, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: previewRatio == r ? cs.primary : SwTheme.textSecondary)),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 280),
+                        curve: Curves.easeOutQuart,
+                        width: previewRatio == '2x2' ? 165 : double.infinity,
+                        height: previewRatio == '4x1' ? 74 : (previewRatio == '2x2' ? 165 : 138),
+                        padding: const EdgeInsets.all(14),
+                        decoration: previewDeco(),
+                        child: previewRatio == '2x2'
+                            ? Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (widget.widgetShowArt)
+                                    Container(
+                                      width: 54,
+                                      height: 54,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(14),
+                                        gradient: LinearGradient(colors: [cs.primary, cs.secondary]),
+                                      ),
+                                      child: const Icon(Icons.music_note_rounded, color: Colors.white, size: 28),
+                                    ),
+                                  const SizedBox(height: 6),
+                                  const Text('Melopii Track', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                                  if (widget.widgetShowControls)
+                                    const Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Icon(Icons.skip_previous_rounded, size: 22),
+                                        SizedBox(width: 8),
+                                        Icon(Icons.pause_rounded, size: 26),
+                                        SizedBox(width: 8),
+                                        Icon(Icons.skip_next_rounded, size: 22),
+                                      ],
+                                    ),
+                                ],
+                              )
+                            : Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Row(
+                                    children: [
+                                      if (widget.widgetShowArt) ...[
+                                        Container(
+                                          width: previewRatio == '4x1' ? 44 : 66,
+                                          height: previewRatio == '4x1' ? 44 : 66,
+                                          decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(14),
+                                            gradient: LinearGradient(colors: [cs.primary, cs.secondary]),
+                                          ),
+                                          child: const Icon(Icons.music_note_rounded, color: Colors.white, size: 26),
+                                        ),
+                                        const SizedBox(width: 12),
+                                      ],
+                                      const Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text('Midnight City', maxLines: 1, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+                                            Text('Melopii Audio', maxLines: 1, style: TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
+                                          ],
+                                        ),
+                                      ),
+                                      if (widget.widgetShowControls)
+                                        Row(
+                                          children: [
+                                            if (previewRatio == '4x2') const Icon(Icons.skip_previous_rounded, size: 24),
+                                            const SizedBox(width: 6),
+                                            const Icon(Icons.pause_rounded, size: 28),
+                                            const SizedBox(width: 6),
+                                            const Icon(Icons.skip_next_rounded, size: 24),
+                                          ],
+                                        ),
+                                    ],
+                                  ),
+                                  if (previewRatio == '4x2' && widget.widgetShowProgress) ...[
+                                    const SizedBox(height: 12),
+                                    LinearProgressIndicator(
+                                      value: 0.45,
+                                      minHeight: 3,
+                                      borderRadius: BorderRadius.circular(3),
+                                      color: cs.primary,
+                                      backgroundColor: Colors.white.withValues(alpha: 0.14),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              GlassSurface(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('WIDGET STYLE VARIANT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (final (id, label) in [
+                          ('liquid', 'Liquid Glass'),
+                          ('frost', 'Frost Glass'),
+                          ('material_you', 'Material You'),
+                        ])
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.onWidgetConfigChanged?.call(style: id);
+                                setLocal(() {});
+                              },
+                              child: Container(
+                                margin: const EdgeInsets.symmetric(horizontal: 3),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: wStyle == id ? cs.primary.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.06),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Text(
+                                  label,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: wStyle == id ? cs.primary : SwTheme.textSecondary),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text('Corner Radius: ${wRad.round()} dp', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    Slider(
+                      min: 8,
+                      max: 34,
+                      value: wRad,
+                      activeColor: cs.primary,
+                      onChanged: (v) {
+                        widget.onWidgetConfigChanged?.call(cornerRadius: v);
+                        setLocal(() {});
+                      },
+                    ),
+                    Text('Glass Opacity: ${(wOp * 100).round()}%', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    Slider(
+                      min: 0.3,
+                      max: 1.0,
+                      value: wOp,
+                      activeColor: cs.secondary,
+                      onChanged: (v) {
+                        widget.onWidgetConfigChanged?.call(opacity: v);
+                        setLocal(() {});
+                      },
+                    ),
+                    _switchRow(Icons.image_rounded, const Color(0xFFFFB5E8), 'Show Album Art', 'Display rounded track cover on widget', widget.widgetShowArt, (v) {
+                      widget.onWidgetConfigChanged?.call(showArt: v);
+                      setLocal(() {});
+                    }),
+                    _switchRow(Icons.linear_scale_rounded, const Color(0xFF7CE8FF), 'Show Progress Bar', 'Show playback progress on 4x2 widget', widget.widgetShowProgress, (v) {
+                      widget.onWidgetConfigChanged?.call(showProgress: v);
+                      setLocal(() {});
+                    }),
+                    _switchRow(Icons.play_circle_filled_rounded, const Color(0xFF88D8B0), 'Show Controls', 'Display prev/play/next buttons', widget.widgetShowControls, (v) {
+                      widget.onWidgetConfigChanged?.call(showControls: v);
+                      setLocal(() {});
+                    }),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1409,7 +1695,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('SELECT SOURCE OR OUTPUT TO CUSTOMIZE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                      Text('SELECT SOURCE, OUTPUT OR APP TARGET', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 6,
@@ -1421,6 +1707,7 @@ class _SettingsTabState extends State<SettingsTab> {
                               label: 'This Device (${widget.detectedOutputLabel})',
                               bands: const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                             ),
+                          ...widget.smartCustomProfiles.values.where((p) => p.key.startsWith('app_')),
                           ...kDefaultSmartProfiles.values,
                         ].map((p) {
                           final sel = selectedProfileKey == p.key;
@@ -1433,12 +1720,67 @@ class _SettingsTabState extends State<SettingsTab> {
                                 borderRadius: BorderRadius.circular(14),
                               ),
                               child: Text(
-                                p.label,
+                                p.key.startsWith('app_') ? 'App: ${p.label}' : p.label,
                                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: sel ? cs.primary : SwTheme.textSecondary),
                               ),
                             ),
                           );
                         }).toList(),
+                      ),
+                      const SizedBox(height: 10),
+                      SubtleSpringTap(
+                        onTap: () async {
+                          const ch = MethodChannel('com.xpider.audiowebs/system');
+                          final raw = await ch.invokeMethod<List<dynamic>>('getInstalledMediaApps');
+                          if (!ctx.mounted || raw == null) return;
+                          final apps = raw.map((e) => Map<String, String>.from(e as Map)).toList();
+                          final picked = await showDialog<Map<String, String>>(
+                            context: ctx,
+                            builder: (dCtx) => AlertDialog(
+                              backgroundColor: const Color(0xFF171722),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+                              title: const Text('Add Custom App Target', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700)),
+                              content: SizedBox(
+                                width: double.maxFinite,
+                                height: 340,
+                                child: ListView.builder(
+                                  itemCount: apps.length,
+                                  itemBuilder: (_, idx) {
+                                    final a = apps[idx];
+                                    return ListTile(
+                                      dense: true,
+                                      title: Text(a['label'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                                      subtitle: Text(a['package'] ?? '', style: const TextStyle(fontSize: 11, color: SwTheme.textMuted)),
+                                      onTap: () => Navigator.pop(dCtx, a),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                          );
+                          if (picked != null) {
+                            final key = 'app_${picked['package']}';
+                            final prof = widget.smartCustomProfiles[key] ??
+                                SmartProfile(key: key, label: picked['label'] ?? 'App', bands: const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                            widget.onSmartCustomProfileChanged?.call(prof);
+                            setLocal(() => selectedProfileKey = key);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: cs.primary.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add_circle_outline_rounded, size: 16, color: cs.primary),
+                              const SizedBox(width: 6),
+                              Text('Add App Target', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary)),
+                            ],
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 14),
                       Text('Editing: ${activeProfile.label}', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: cs.primary)),

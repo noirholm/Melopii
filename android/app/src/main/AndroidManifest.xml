@@ -71,6 +71,42 @@
             </intent-filter>
         </service>
 
+        <receiver
+            android:name=".widget.MelopiiCompactWidgetProvider"
+            android:label="Melopii Compact (4x1)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_compact" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MelopiiClassicWidgetProvider"
+            android:label="Melopii Classic (4x2)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_classic" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MelopiiSquareWidgetProvider"
+            android:label="Melopii Square (2x2)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_square" />
+        </receiver>
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
