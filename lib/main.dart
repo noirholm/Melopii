@@ -981,7 +981,7 @@ class _MelopiiShellState extends State<MelopiiShell>
     final t = queue[index];
     final path = t['path'] as String;
     final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
-    final isOnline = path.startsWith('online://');
+    final isOnline = path.startsWith('online://') || path.startsWith('audius://');
     if (autoPlay) _channel.invokeMethod('requestAudioFocus');
     if (!isOnline) {
       _engine.playFile(path);
@@ -989,7 +989,7 @@ class _MelopiiShellState extends State<MelopiiShell>
       if (!autoPlay) _engine.pause();
       final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
       final nextPath = nextIdx >= 0 ? queue[nextIdx]['path'] as String : null;
-      _engine.setNextFile((_gaplessPlayback && nextPath != null && !nextPath.startsWith('online://')) ? nextPath : null);
+      _engine.setNextFile((_gaplessPlayback && nextPath != null && !nextPath.startsWith('online://') && !nextPath.startsWith('audius://')) ? nextPath : null);
     } else {
       _engine.setNextFile(null);
     }
@@ -1009,8 +1009,9 @@ class _MelopiiShellState extends State<MelopiiShell>
     _updateNotification(t, autoPlay);
 
     if (isOnline) {
-      final videoId = path.substring('online://'.length);
-      _channel.invokeMethod<String>('resolveOnlineAudio', {'videoId': videoId}).then((resolved) {
+      final videoId = path.startsWith('audius://') ? path : path.substring('online://'.length);
+      final fbQuery = '${t['title'] ?? ''} ${t['artist'] ?? ''}'.trim();
+      _channel.invokeMethod<String>('resolveOnlineAudio', {'videoId': videoId, 'fallbackQuery': fbQuery}).then((resolved) {
         if (!mounted || _queueIndex != index || (_queue.isEmpty || _queue[index]['path'] != path)) return;
         if (resolved != null && resolved.isNotEmpty) {
           _engine.playFile(resolved);
@@ -1024,9 +1025,12 @@ class _MelopiiShellState extends State<MelopiiShell>
           // Pre-buffer next online track for seamless transitions
           final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
           if (nextIdx >= 0) {
-            final nextPath = queue[nextIdx]['path'] as String?;
-            if (nextPath != null && nextPath.startsWith('online://')) {
-              _channel.invokeMethod('resolveOnlineAudio', {'videoId': nextPath.substring('online://'.length)});
+            final nextTrack = queue[nextIdx];
+            final nextPath = nextTrack['path'] as String?;
+            if (nextPath != null && (nextPath.startsWith('online://') || nextPath.startsWith('audius://'))) {
+              final nextId = nextPath.startsWith('audius://') ? nextPath : nextPath.substring('online://'.length);
+              final nextFb = '${nextTrack['title'] ?? ''} ${nextTrack['artist'] ?? ''}'.trim();
+              _channel.invokeMethod('resolveOnlineAudio', {'videoId': nextId, 'fallbackQuery': nextFb});
             }
           }
         } else {

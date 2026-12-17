@@ -206,8 +206,9 @@ class MainActivity : FlutterActivity() {
                 }
                 "resolveOnlineAudio" -> {
                     val videoId = call.argument<String>("videoId") ?: ""
+                    val fallbackQuery = call.argument<String>("fallbackQuery") ?: ""
                     Thread {
-                        val localPath = onlineMusicHelper.resolveAndCacheAudio(videoId)
+                        val localPath = onlineMusicHelper.resolveAndCacheAudio(videoId, fallbackQuery)
                         runOnUiThread { result.success(localPath) }
                     }.start()
                 }

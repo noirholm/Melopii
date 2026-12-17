@@ -1,8 +1,13 @@
 package com.nholm.melopii
 
 import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
 import android.os.Environment
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -54,52 +59,67 @@ class OnlineMusicHelper(private val context: Context) {
 
     fun searchOnline(query: String, limit: Int = 25): List<Map<String, Any>> {
         if (query.isBlank()) return emptyList()
-        val withSongsFilter = searchOnlineInternal(query, limit, "EgWKAQIIAWoKEAMQBBAJEAoQBQ==")
-        if (withSongsFilter.isNotEmpty()) return withSongsFilter
-        return searchOnlineInternal(query, limit, null)
+        val audiusHits = searchAudius(query, limit.coerceAtMost(15))
+        val ytHits = searchOnlineInternal(query, (limit - audiusHits.size).coerceAtLeast(8), "EgWKAQIIAWoKEAMQBBAJEAoQBQ==")
+            .ifEmpty { searchOnlineInternal(query, (limit - audiusHits.size).coerceAtLeast(8), null) }
+        return (audiusHits + ytHits).take(limit)
     }
 
-    private fun searchOnlineInternal(query: String, limit: Int, params: String?): List<Map<String, Any>> {
-        val body = JSONObject().apply {
-            put("context", JSONObject().apply {
-                put("client", JSONObject().apply {
-                    put("clientName", webRemix.name)
-                    put("clientVersion", webRemix.version)
-                    put("hl", "en")
-                    put("gl", "US")
-                })
-            })
-            put("query", query.trim())
-            if (params != null) put("params", params)
+    fun searchAudius(query: String, limit: Int = 15): List<Map<String, Any>> {
+        val enc = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val json = httpGet("https://discoveryprovider.audius.co/v1/tracks/search?query=$enc&app_name=Melopii&limit=$limit", mapOf("User-Agent" to webRemix.userAgent))
+            ?: return emptyList()
+        return parseAudiusTracks(json, limit)
+    }
+
+    fun getAudiusTrending(genre: String? = null, limit: Int = 10): List<Map<String, Any>> {
+        val gParam = if (!genre.isNullOrBlank()) "&genre=${java.net.URLEncoder.encode(genre, "UTF-8")}" else ""
+        val json = httpGet("https://discoveryprovider.audius.co/v1/tracks/trending?app_name=Melopii&limit=$limit$gParam", mapOf("User-Agent" to webRemix.userAgent))
+            ?: return emptyList()
+        return parseAudiusTracks(json, limit)
+    }
+
+    private fun parseAudiusTracks(jsonStr: String, limit: Int): List<Map<String, Any>> {
+        val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return emptyList()
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val out = mutableListOf<Map<String, Any>>()
+        for (i in 0 until data.length().coerceAtMost(limit)) {
+            val t = data.optJSONObject(i) ?: continue
+            val id = t.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val title = t.optString("title").takeIf { it.isNotBlank() } ?: continue
+            val artist = t.optJSONObject("user")?.optString("name")?.takeIf { it.isNotBlank() } ?: "Audius Artist"
+            val genre = t.optString("genre").ifBlank { "Online Stream" }
+            val durMs = t.optLong("duration", 0L) * 1000L
+            val artObj = t.optJSONObject("artwork")
+            val artUrl = artObj?.optString("480x480")?.takeIf { it.isNotBlank() }
+                ?: artObj?.optString("150x150").orEmpty()
+            out.add(mapOf(
+                "id" to id.hashCode(),
+                "videoId" to "audius://$id",
+                "path" to "audius://$id",
+                "title" to title,
+                "artist" to artist,
+                "album" to genre,
+                "durationMs" to durMs,
+                "folder" to "Online Streams",
+                "artUrl" to artUrl,
+                "isOnline" to true
+            ))
         }
-
-        val respStr = httpPost(
-            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
-            body.toString(),
-            mapOf(
-                "User-Agent" to webRemix.userAgent,
-                "Origin" to "https://music.youtube.com",
-                "Referer" to "https://music.youtube.com/"
-            )
-        ) ?: return emptyList()
-
-        val root = runCatching { JSONObject(respStr) }.getOrNull() ?: return emptyList()
-        val results = mutableListOf<Map<String, Any>>()
-        collectRenderers(root, results, limit)
-        return results
+        return out
     }
 
     fun getHomeFeed(): List<Map<String, Any>> {
         val sections = listOf(
-            "New Releases" to "new music releases 2026 hits",
-            "Trending Now" to "top global trending songs",
-            "Chill & Lo-Fi Mix" to "lofi chill beats mix",
-            "Anime & Electronic" to "anime opening electronic hits"
+            "Trending Now" to { getAudiusTrending(null, 12) },
+            "Electronic & House" to { getAudiusTrending("Electronic", 10) },
+            "Lo-Fi & Chill" to { searchAudius("lofi chill beats", 10) },
+            "Hip-Hop & Rap" to { getAudiusTrending("Hip-Hop/Rap", 10) }
         )
         val pool = Executors.newFixedThreadPool(4)
-        val futures = sections.map { (title, q) ->
+        val futures = sections.map { (title, loader) ->
             pool.submit(Callable<Map<String, Any>> {
-                val tracks = searchOnline(q, limit = 10)
+                val tracks = loader()
                 mapOf("title" to title, "tracks" to tracks)
             })
         }
@@ -214,7 +234,54 @@ class OnlineMusicHelper(private val context: Context) {
         }
     }
 
-    fun resolveAndCacheAudio(videoId: String): String? {
+    private fun searchOnlineInternal(query: String, limit: Int, params: String?): List<Map<String, Any>> {
+        val body = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", webRemix.name)
+                    put("clientVersion", webRemix.version)
+                    put("hl", "en")
+                    put("gl", "US")
+                })
+            })
+            put("query", query.trim())
+            if (params != null) put("params", params)
+        }
+
+        val respStr = httpPost(
+            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+            body.toString(),
+            mapOf(
+                "User-Agent" to webRemix.userAgent,
+                "Origin" to "https://music.youtube.com",
+                "Referer" to "https://music.youtube.com/"
+            )
+        ) ?: return emptyList()
+
+        val root = runCatching { JSONObject(respStr) }.getOrNull() ?: return emptyList()
+        val results = mutableListOf<Map<String, Any>>()
+        collectRenderers(root, results, limit)
+        return results
+    }
+
+    fun resolveAndCacheAudio(videoId: String, fallbackQuery: String = ""): String? {
+        if (videoId.startsWith("audius://")) {
+            val audId = videoId.removePrefix("audius://").trim()
+            if (audId.isEmpty()) return null
+            val target = File(cacheDir, "aud_$audId.mp3")
+            if (target.exists() && target.length() > 4096) {
+                target.setLastModified(System.currentTimeMillis())
+                return target.absolutePath
+            }
+            val url = "https://discoveryprovider.audius.co/v1/tracks/$audId/stream?app_name=Melopii"
+            if (downloadSimple(url, webRemix.userAgent, target)) {
+                Log.i("Melopii_Nholm", "Audius resolved $audId -> ${target.length()} bytes")
+                pruneCacheIfNeeded()
+                return target.absolutePath
+            }
+            return null
+        }
+
         val cleanId = videoId.removePrefix("online://").trim()
         if (cleanId.isEmpty()) return null
         val target = File(cacheDir, "$cleanId.m4a")
@@ -279,11 +346,58 @@ class OnlineMusicHelper(private val context: Context) {
             }
 
             if (bestUrl != null && downloadToFile(bestUrl, client.userAgent, target, bestLen)) {
+                Log.i("Melopii_Nholm", "Online resolved $cleanId via ${client.name} -> ${target.length()} bytes")
                 pruneCacheIfNeeded()
                 return target.absolutePath
             }
+            Log.w("Melopii_Nholm", "Online resolve failed for $cleanId via ${client.name}")
+        }
+        if (fallbackQuery.isNotBlank()) {
+            val aud = searchAudius(fallbackQuery, 1).firstOrNull()
+            val audPath = aud?.get("path") as? String
+            if (!audPath.isNullOrBlank()) {
+                return resolveAndCacheAudio(audPath, "")
+            }
         }
         return null
+    }
+
+    private fun downloadSimple(urlStr: String, ua: String, dest: File): Boolean {
+        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 10000
+                readTimeout = 25000
+                setRequestProperty("User-Agent", ua)
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return false
+            }
+            FileOutputStream(tmp).use { out ->
+                conn.inputStream.use { inp ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            conn.disconnect()
+            if (tmp.length() > 4096) {
+                dest.delete()
+                tmp.renameTo(dest)
+            } else {
+                tmp.delete()
+                false
+            }
+        } catch (e: Exception) {
+            Log.w("Melopii_Nholm", "downloadSimple err: ${e.message}")
+            tmp.delete()
+            false
+        }
     }
 
     fun fetchRemoteArt(artUrl: String): ByteArray? {
@@ -521,44 +635,15 @@ class OnlineMusicHelper(private val context: Context) {
     }
 
     private fun downloadToFile(urlStr: String, ua: String, dest: File, contentLen: Long = -1L): Boolean {
-        val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        // 1. Try single clean GET first (fast & reliable when server allows full stream)
-        try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 25000
-                setRequestProperty("User-Agent", ua)
-            }
-            if (conn.responseCode in 200..299) {
-                FileOutputStream(tmp).use { out ->
-                    conn.inputStream.use { inp ->
-                        val buf = ByteArray(16384)
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                        }
-                    }
-                }
-                conn.disconnect()
-                if (tmp.length() > 4096) {
-                    tmp.renameTo(dest)
-                    return true
-                }
-            } else {
-                conn.disconnect()
-            }
-        } catch (_: Exception) {}
+        val tmp = File(dest.parentFile, "${dest.name}.raw")
         tmp.delete()
-
-        // 2. Fallback to chunked Range requests if single GET was throttled or incomplete
-        if (contentLen <= 0) return false
-        return try {
+        val ok = try {
             FileOutputStream(tmp).use { out ->
                 val chunk = 512L * 1024L
                 var offset = 0L
-                while (offset < contentLen) {
-                    val end = (offset + chunk - 1).coerceAtMost(contentLen - 1)
+                val maxBytes = if (contentLen > 0) contentLen else 30L * 1024L * 1024L
+                while (offset < maxBytes) {
+                    val end = (offset + chunk - 1).coerceAtMost(maxBytes - 1)
                     val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 10000
                         readTimeout = 15000
@@ -566,7 +651,12 @@ class OnlineMusicHelper(private val context: Context) {
                         setRequestProperty("Range", "bytes=$offset-$end")
                     }
                     val code = conn.responseCode
+                    if (code == 416) {
+                        conn.disconnect()
+                        break
+                    }
                     if (code !in 200..299) {
+                        Log.w("Melopii_Nholm", "Chunk HTTP $code at $offset")
                         conn.disconnect()
                         return false
                     }
@@ -583,19 +673,81 @@ class OnlineMusicHelper(private val context: Context) {
                     conn.disconnect()
                     if (readTotal <= 0) break
                     offset += readTotal
-                    if (code == 200) break
+                    if (code == 200 || readTotal < chunk) break
                 }
             }
-            if (tmp.length() > 4096) {
-                tmp.renameTo(dest)
-                true
+            tmp.length() > 4096
+        } catch (e: Exception) {
+            Log.w("Melopii_Nholm", "downloadToFile err: ${e.message}")
+            false
+        }
+
+        if (!ok) {
+            tmp.delete()
+            return false
+        }
+
+        // Remux fragmented MP4/WebM audio into clean standard M4A for Symphonia
+        if (remuxToStandardM4a(tmp, dest)) {
+            tmp.delete()
+            return true
+        }
+        return tmp.renameTo(dest)
+    }
+
+    private fun remuxToStandardM4a(src: File, dest: File): Boolean {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        return try {
+            extractor.setDataSource(src.absolutePath)
+            var audioTrack = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/mp4a") || mime.startsWith("audio/aac")) {
+                    audioTrack = i
+                    format = f
+                    break
+                }
+            }
+            if (audioTrack < 0 || format == null) return false
+            extractor.selectTrack(audioTrack)
+            val tmpOut = File(dest.parentFile, "${dest.name}.mux")
+            tmpOut.delete()
+            muxer = MediaMuxer(tmpOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outTrack = muxer.addTrack(format)
+            muxer.start()
+            val buf = java.nio.ByteBuffer.allocate(256 * 1024)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buf, 0)
+                if (size < 0) break
+                info.offset = 0
+                info.size = size
+                info.presentationTimeUs = extractor.sampleTime
+                info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else 0
+                muxer.writeSampleData(outTrack, buf, info)
+                extractor.advance()
+            }
+            muxer.stop()
+            muxer.release()
+            muxer = null
+            if (tmpOut.length() > 4096) {
+                dest.delete()
+                tmpOut.renameTo(dest)
             } else {
-                tmp.delete()
+                tmpOut.delete()
                 false
             }
-        } catch (_: Exception) {
-            tmp.delete()
+        } catch (e: Exception) {
+            Log.w("Melopii_Nholm", "remux fallback: ${e.message}")
             false
+        } finally {
+            try { extractor.release() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
         }
     }
 
