@@ -664,7 +664,7 @@ class _MelopiiShellState extends State<MelopiiShell>
 
   void _animateSheet(double target, {double velocity = 0.0}) {
     final sim = SpringSimulation(
-      const SpringDescription(mass: 1.0, stiffness: 290.0, damping: 30.0),
+      const SpringDescription(mass: 1.3, stiffness: 110.0, damping: 23.0),
       _sheetCtrl.value,
       target,
       velocity,
@@ -2445,13 +2445,14 @@ class _MelopiiShellState extends State<MelopiiShell>
                   _sheetCtrl.value = (_sheetCtrl.value + delta).clamp(0.0, 1.0);
                 },
                 onDragEnd: (vel) {
+                  final v = (vel / 2200.0).clamp(-1.4, 1.4);
                   if (vel > 280) {
-                    _animateSheet(1.0, velocity: 1.5);
+                    _animateSheet(1.0, velocity: v.abs());
                   } else if (vel < -280) {
                     _libraryKey.currentState?.restorePlaybackSource();
                     final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
                     if (r != null) setState(() => _playerMorphOrigin = r);
-                    _animateSheet(0.0, velocity: -1.5);
+                    _animateSheet(0.0, velocity: -v.abs());
                   } else {
                     final target = _sheetCtrl.value >= 0.45 ? 1.0 : 0.0;
                     if (target == 0.0) {
@@ -2459,7 +2460,7 @@ class _MelopiiShellState extends State<MelopiiShell>
                       final r = _libraryKey.currentState?.rectForTrack(currentTrack?['path'] as String?);
                       if (r != null) setState(() => _playerMorphOrigin = r);
                     }
-                    _animateSheet(target);
+                    _animateSheet(target, velocity: v * 0.4);
                   }
                 },
                 onExpand: () {

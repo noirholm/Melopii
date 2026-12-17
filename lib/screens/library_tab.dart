@@ -294,9 +294,11 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     HapticFeedback.selectionClick();
     _searchFocus.unfocus();
     _searchCtrl.clear();
+    _onlineSearchCtrl.clear();
     _searchAnim.reverse();
     setState(() {
       _query = '';
+      if (_subTab == 9) _onlineResults = [];
       _rebuildCacheIfNeeded();
     });
   }
@@ -615,13 +617,31 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                       child: TextField(
                         controller: _searchCtrl,
                         focusNode: _searchFocus,
-                        onChanged: (v) => setState(() {
-                          _query = v.trim();
-                          _rebuildCacheIfNeeded();
-                        }),
-                        decoration: const InputDecoration(
-                          hintText: 'Search songs, artists, albums',
-                          hintStyle: TextStyle(color: SwTheme.textMuted, fontSize: 14),
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (v) {
+                          if (_subTab == 9) {
+                            _onlineSearchCtrl.text = v.trim();
+                            _runOnlineSearch(v.trim());
+                          }
+                        },
+                        onChanged: (v) {
+                          if (_subTab == 9) {
+                            _onlineSearchCtrl.text = v;
+                            if (v.trim().isEmpty && _onlineResults.isNotEmpty) {
+                              setState(() => _onlineResults = []);
+                            }
+                            return;
+                          }
+                          setState(() {
+                            _query = v.trim();
+                            _rebuildCacheIfNeeded();
+                          });
+                        },
+                        decoration: InputDecoration(
+                          hintText: _subTab == 9
+                              ? 'Search mainstream songs, artists...'
+                              : 'Search songs, artists, albums',
+                          hintStyle: const TextStyle(color: SwTheme.textMuted, fontSize: 14),
                           border: InputBorder.none,
                         ),
                       ),
@@ -1896,83 +1916,131 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   Widget _buildOnlineSearchView(ColorScheme cs) {
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        if (_subTab == 9) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(18),
+                    color: cs.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.cloud_queue_rounded, size: 18, color: cs.primary),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: _onlineSearchCtrl,
-                          textInputAction: TextInputAction.search,
-                          onSubmitted: _runOnlineSearch,
-                          decoration: const InputDecoration(
-                            hintText: 'Search songs, artists online...',
-                            hintStyle: TextStyle(color: SwTheme.textMuted, fontSize: 14),
-                            border: InputBorder.none,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: Icon(Icons.search_rounded, size: 20, color: cs.primary),
-                        onPressed: () => _runOnlineSearch(_onlineSearchCtrl.text),
+                      Icon(Icons.graphic_eq_rounded, size: 15, color: cs.primary),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Mainstream Stream',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.primary),
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              SubtleSpringTap(
-                onTap: () => _openSpotifyImportDialog(cs),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1DB954).withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: const Icon(Icons.playlist_add_check_rounded, size: 20, color: Color(0xFF1DB954)),
-                ),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 36,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            children: ['Lo-Fi Beats', 'Anime OST', 'Phonk', 'Chill Vibes', 'Acoustic', 'Gaming Mix'].map((mood) {
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  onTap: () {
-                    _onlineSearchCtrl.text = mood;
-                    _runOnlineSearch(mood);
-                  },
+                const Spacer(),
+                SubtleSpringTap(
+                  onTap: () => _openSpotifyImportDialog(cs),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(
-                      color: cs.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(16),
+                      color: const Color(0xFF1DB954).withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Text(mood, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary)),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.playlist_add_check_rounded, size: 16, color: Color(0xFF1DB954)),
+                        SizedBox(width: 6),
+                        Text(
+                          'Spotify Import',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF1DB954)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          AnimatedBuilder(
+            animation: _searchAnim,
+            builder: (_, __) {
+              if (_searchAnim.value < 0.1 || _onlineResults.isNotEmpty || _onlineLoading) {
+                return const SizedBox.shrink();
+              }
+              const suggestions = [
+                'The Weeknd',
+                'Taylor Swift',
+                'Sabrina Carpenter',
+                'Billie Eilish',
+                'Bruno Mars',
+                'Arijit Singh',
+                'Kendrick Lamar',
+                'Lo-Fi Beats',
+              ];
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.09), width: 0.7),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.auto_awesome_rounded, size: 14, color: cs.primary),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Trending Searches',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: SwTheme.textSecondary),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: suggestions.map((s) {
+                              return SubtleSpringTap(
+                                onTap: () {
+                                  _searchCtrl.text = s;
+                                  _onlineSearchCtrl.text = s;
+                                  _runOnlineSearch(s);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: cs.primary.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Text(
+                                    s,
+                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: cs.primary),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               );
-            }).toList(),
+            },
           ),
-        ),
-        const SizedBox(height: 6),
+        ],
         if (_onlineLoading || (_onlineResults.isEmpty && _onlineFeedLoading && _onlineFeed.isEmpty))
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 28),

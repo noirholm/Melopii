@@ -120,11 +120,73 @@ class _TrackArtThumbnailState extends State<TrackArtThumbnail> {
       clipBehavior: Clip.antiAlias,
       child: _bytes != null
           ? Image.memory(_bytes!, fit: BoxFit.cover, gaplessPlayback: true)
-          : Icon(
-              widget.fallbackIcon,
-              size: widget.size * 0.45,
-              color: widget.fallbackColor ?? cs.primary.withValues(alpha: 0.7),
+          : AnimatedMelopiiPlaceholder(
+              size: widget.size,
+              color: widget.fallbackColor ?? cs.primary.withValues(alpha: 0.78),
             ),
+    );
+  }
+}
+
+/// Subtle animated breathing Melopii tile-icon placeholder when no cover art is available.
+class AnimatedMelopiiPlaceholder extends StatefulWidget {
+  final double size;
+  final Color color;
+
+  const AnimatedMelopiiPlaceholder({
+    super.key,
+    required this.size,
+    required this.color,
+  });
+
+  @override
+  State<AnimatedMelopiiPlaceholder> createState() => _AnimatedMelopiiPlaceholderState();
+}
+
+class _AnimatedMelopiiPlaceholderState extends State<AnimatedMelopiiPlaceholder>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final iconSize = (widget.size * 0.56).clamp(16.0, 140.0);
+    return Center(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (_, __) {
+          final t = Curves.easeInOut.transform(_ctrl.value);
+          return Transform.scale(
+            scale: 0.92 + t * 0.10,
+            child: Opacity(
+              opacity: 0.55 + t * 0.30,
+              child: Image.asset(
+                'assets/ic_tile_melopii.png',
+                width: iconSize,
+                height: iconSize,
+                fit: BoxFit.contain,
+                color: widget.color,
+                colorBlendMode: BlendMode.srcIn,
+                filterQuality: FilterQuality.medium,
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

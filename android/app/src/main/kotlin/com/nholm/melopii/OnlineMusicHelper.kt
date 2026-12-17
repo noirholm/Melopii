@@ -56,13 +56,63 @@ class OnlineMusicHelper(private val context: Context) {
         get() = File(context.cacheDir, "online_cache").apply { if (!exists()) mkdirs() }
 
     private val artCache = HashMap<String, ByteArray>()
+    private val saavnUrlMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun decodeHtml(s: String): String {
+        return s.replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+    }
 
     fun searchOnline(query: String, limit: Int = 25): List<Map<String, Any>> {
         if (query.isBlank()) return emptyList()
-        val audiusHits = searchAudius(query, limit.coerceAtMost(15))
-        val ytHits = searchOnlineInternal(query, (limit - audiusHits.size).coerceAtLeast(8), "EgWKAQIIAWoKEAMQBBAJEAoQBQ==")
-            .ifEmpty { searchOnlineInternal(query, (limit - audiusHits.size).coerceAtLeast(8), null) }
-        return (audiusHits + ytHits).take(limit)
+        val saavnHits = searchSaavn(query, limit)
+        if (saavnHits.size >= 8) return saavnHits.take(limit)
+        val audiusHits = searchAudius(query, (limit - saavnHits.size).coerceAtLeast(6))
+        return (saavnHits + audiusHits).take(limit)
+    }
+
+    fun searchSaavn(query: String, limit: Int = 20): List<Map<String, Any>> {
+        val enc = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val json = httpGet(
+            "https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=$enc&limit=$limit",
+            mapOf("User-Agent" to webRemix.userAgent)
+        ) ?: return emptyList()
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
+        val results = root.optJSONObject("data")?.optJSONArray("results") ?: return emptyList()
+        val out = mutableListOf<Map<String, Any>>()
+        for (i in 0 until results.length().coerceAtMost(limit)) {
+            val t = results.optJSONObject(i) ?: continue
+            val id = t.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val title = decodeHtml(t.optString("name")).takeIf { it.isNotBlank() } ?: continue
+            val artist = decodeHtml(t.optString("primaryArtists")).ifBlank { "Melopii Stream" }
+            val album = decodeHtml(t.optJSONObject("album")?.optString("name").orEmpty()).ifBlank { "Mainstream Hits" }
+            val durMs = t.optLong("duration", 0L) * 1000L
+            val imgs = t.optJSONArray("image")
+            val artUrl = if (imgs != null && imgs.length() > 0) {
+                imgs.optJSONObject(imgs.length() - 1)?.optString("link").orEmpty()
+            } else ""
+            val dls = t.optJSONArray("downloadUrl")
+            val dlUrl = if (dls != null && dls.length() > 0) {
+                dls.optJSONObject(dls.length() - 1)?.optString("link").orEmpty()
+            } else ""
+            if (dlUrl.isNotBlank()) saavnUrlMap[id] = dlUrl
+            out.add(mapOf(
+                "id" to id.hashCode(),
+                "videoId" to "saavn://$id",
+                "path" to "saavn://$id",
+                "title" to title,
+                "artist" to artist,
+                "album" to album,
+                "durationMs" to durMs,
+                "folder" to "Online Streams",
+                "artUrl" to artUrl,
+                "isOnline" to true
+            ))
+        }
+        return out
     }
 
     fun searchAudius(query: String, limit: Int = 15): List<Map<String, Any>> {
@@ -111,10 +161,12 @@ class OnlineMusicHelper(private val context: Context) {
 
     fun getHomeFeed(): List<Map<String, Any>> {
         val sections = listOf(
-            "Trending Now" to { getAudiusTrending(null, 12) },
-            "Electronic & House" to { getAudiusTrending("Electronic", 10) },
-            "Lo-Fi & Chill" to { searchAudius("lofi chill beats", 10) },
-            "Hip-Hop & Rap" to { getAudiusTrending("Hip-Hop/Rap", 10) }
+            "Global Mainstream Hits" to {
+                (searchSaavn("The Weeknd", 6) + searchSaavn("Taylor Swift", 6)).distinctBy { it["path"] }
+            },
+            "Trending Pop & R&B" to { searchSaavn("Sabrina Carpenter", 10) },
+            "Desi & Bollywood Hits" to { searchSaavn("Arijit Singh", 10) },
+            "Electronic & Indie" to { getAudiusTrending("Electronic", 10) }
         )
         val pool = Executors.newFixedThreadPool(4)
         val futures = sections.map { (title, loader) ->
@@ -265,6 +317,34 @@ class OnlineMusicHelper(private val context: Context) {
     }
 
     fun resolveAndCacheAudio(videoId: String, fallbackQuery: String = ""): String? {
+        if (videoId.startsWith("saavn://")) {
+            val saavnId = videoId.removePrefix("saavn://").trim()
+            if (saavnId.isEmpty()) return null
+            val target = File(cacheDir, "saavn_$saavnId.m4a")
+            if (target.exists() && target.length() > 4096) {
+                target.setLastModified(System.currentTimeMillis())
+                return target.absolutePath
+            }
+            var dlUrl = saavnUrlMap[saavnId]
+            if (dlUrl.isNullOrBlank()) {
+                val json = httpGet(
+                    "https://jiosaavn-api-privatecvc2.vercel.app/songs?id=$saavnId",
+                    mapOf("User-Agent" to webRemix.userAgent)
+                )
+                val arr = json?.let { runCatching { JSONObject(it) }.getOrNull()?.optJSONArray("data") }
+                val dls = arr?.optJSONObject(0)?.optJSONArray("downloadUrl")
+                if (dls != null && dls.length() > 0) {
+                    dlUrl = dls.optJSONObject(dls.length() - 1)?.optString("link")
+                }
+            }
+            if (!dlUrl.isNullOrBlank() && downloadSimple(dlUrl, webRemix.userAgent, target)) {
+                Log.i("Melopii_Nholm", "Saavn resolved $saavnId -> ${target.length()} bytes")
+                pruneCacheIfNeeded()
+                return target.absolutePath
+            }
+            return null
+        }
+
         if (videoId.startsWith("audius://")) {
             val audId = videoId.removePrefix("audius://").trim()
             if (audId.isEmpty()) return null
@@ -353,6 +433,11 @@ class OnlineMusicHelper(private val context: Context) {
             Log.w("Melopii_Nholm", "Online resolve failed for $cleanId via ${client.name}")
         }
         if (fallbackQuery.isNotBlank()) {
+            val saavn = searchSaavn(fallbackQuery, 1).firstOrNull()
+            val saavnPath = saavn?.get("path") as? String
+            if (!saavnPath.isNullOrBlank()) {
+                return resolveAndCacheAudio(saavnPath, "")
+            }
             val aud = searchAudius(fallbackQuery, 1).firstOrNull()
             val audPath = aud?.get("path") as? String
             if (!audPath.isNullOrBlank()) {

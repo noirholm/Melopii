@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../theme/melopii_theme.dart';
 
@@ -37,18 +38,22 @@ Future<T?> showSwMenu<T>({
             top: position.top,
             child: Material(
               color: Colors.transparent,
-              child: Container(
-                width: 210,
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xF2181822),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.08), width: 0.8),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 24, offset: const Offset(0, 8)),
-                  ],
-                ),
-                child: Column(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                  child: Container(
+                    width: 218,
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xBF161622),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.14), width: 0.8),
+                      boxShadow: [
+                        BoxShadow(color: Colors.black.withValues(alpha: 0.42), blurRadius: 24, offset: const Offset(0, 8)),
+                      ],
+                    ),
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: items.map((item) {
                     return InkWell(
@@ -81,6 +86,8 @@ Future<T?> showSwMenu<T>({
                       ),
                     );
                   }).toList(),
+                    ),
+                  ),
                 ),
               ),
             ),
