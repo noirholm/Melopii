@@ -264,7 +264,12 @@ class OnlineMusicHelper(private val context: Context) {
                 if (url.isBlank()) continue
                 if (mime.startsWith("audio/mp4") || mime.startsWith("audio/webm")) {
                     val br = f.optInt("bitrate", 0)
-                    val score = if (mime.startsWith("audio/mp4")) br + 500000 else br
+                    val isAacLc = mime.contains("mp4a.40.2")
+                    val score = when {
+                        isAacLc -> br + 1_000_000
+                        mime.startsWith("audio/mp4") -> br + 500_000
+                        else -> br
+                    }
                     if (score > bestBitrate) {
                         bestBitrate = score
                         bestUrl = url
@@ -517,46 +522,15 @@ class OnlineMusicHelper(private val context: Context) {
 
     private fun downloadToFile(urlStr: String, ua: String, dest: File, contentLen: Long = -1L): Boolean {
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        return try {
-            FileOutputStream(tmp).use { out ->
-                if (contentLen > 0) {
-                    val chunk = 512L * 1024L
-                    var offset = 0L
-                    while (offset < contentLen) {
-                        val end = (offset + chunk - 1).coerceAtMost(contentLen - 1)
-                        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 10000
-                            readTimeout = 15000
-                            setRequestProperty("User-Agent", ua)
-                            setRequestProperty("Range", "bytes=$offset-$end")
-                        }
-                        val code = conn.responseCode
-                        if (code !in 200..299) {
-                            conn.disconnect()
-                            return false
-                        }
-                        var readTotal = 0L
-                        conn.inputStream.use { inp ->
-                            val buf = ByteArray(16384)
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                readTotal += n
-                            }
-                        }
-                        conn.disconnect()
-                        if (readTotal <= 0) break
-                        offset += readTotal
-                        if (code == 200) break // server sent full file
-                    }
-                } else {
-                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10000
-                        readTimeout = 20000
-                        setRequestProperty("User-Agent", ua)
-                    }
-                    if (conn.responseCode !in 200..299) return false
+        // 1. Try single clean GET first (fast & reliable when server allows full stream)
+        try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 25000
+                setRequestProperty("User-Agent", ua)
+            }
+            if (conn.responseCode in 200..299) {
+                FileOutputStream(tmp).use { out ->
                     conn.inputStream.use { inp ->
                         val buf = ByteArray(16384)
                         while (true) {
@@ -565,6 +539,51 @@ class OnlineMusicHelper(private val context: Context) {
                             out.write(buf, 0, n)
                         }
                     }
+                }
+                conn.disconnect()
+                if (tmp.length() > 4096) {
+                    tmp.renameTo(dest)
+                    return true
+                }
+            } else {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {}
+        tmp.delete()
+
+        // 2. Fallback to chunked Range requests if single GET was throttled or incomplete
+        if (contentLen <= 0) return false
+        return try {
+            FileOutputStream(tmp).use { out ->
+                val chunk = 512L * 1024L
+                var offset = 0L
+                while (offset < contentLen) {
+                    val end = (offset + chunk - 1).coerceAtMost(contentLen - 1)
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        setRequestProperty("User-Agent", ua)
+                        setRequestProperty("Range", "bytes=$offset-$end")
+                    }
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        conn.disconnect()
+                        return false
+                    }
+                    var readTotal = 0L
+                    conn.inputStream.use { inp ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            readTotal += n
+                        }
+                    }
+                    conn.disconnect()
+                    if (readTotal <= 0) break
+                    offset += readTotal
+                    if (code == 200) break
                 }
             }
             if (tmp.length() > 4096) {

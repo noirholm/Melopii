@@ -2377,25 +2377,20 @@ class _MelopiiShellState extends State<MelopiiShell>
                   ),
                 );
               },
-              child: ClipRRect(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                  child: Container(
-                    height: 64.0 + bottomPad,
-                    padding: EdgeInsets.only(bottom: bottomPad),
-                    decoration: BoxDecoration(
-                      color: const Color(0xCC0E0E16),
-                      border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.08), width: 0.6)),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _dockItem(0, Icons.library_music_rounded, 'Library', cs, key: _guideDockLibKey),
-                        _dockItem(1, Icons.equalizer_rounded, 'Equalizer', cs, key: _guideDockEqKey),
-                        _dockItem(2, Icons.tune_rounded, 'Settings', cs, key: _guideDockSetKey),
-                      ],
-                    ),
-                  ),
+              child: Container(
+                height: 64.0 + bottomPad,
+                padding: EdgeInsets.only(bottom: bottomPad),
+                decoration: BoxDecoration(
+                  color: const Color(0xF50E0E14),
+                  border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.07), width: 0.6)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _dockItem(0, Icons.library_music_rounded, 'Library', cs, key: _guideDockLibKey),
+                    _dockItem(1, Icons.equalizer_rounded, 'Equalizer', cs, key: _guideDockEqKey),
+                    _dockItem(2, Icons.tune_rounded, 'Settings', cs, key: _guideDockSetKey),
+                  ],
                 ),
               ),
             ),
@@ -2592,46 +2587,36 @@ class _MelopiiShellState extends State<MelopiiShell>
       behavior: HitTestBehavior.opaque,
       onTap: () => _switchTab(index),
       child: SizedBox(
-        width: 104,
+        width: 96,
         height: 62,
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutQuart,
-            padding: EdgeInsets.symmetric(horizontal: active ? 20 : 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: active ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
-              borderRadius: BorderRadius.circular(24),
-              border: active ? Border.all(color: cs.primary.withValues(alpha: 0.38), width: 1.0) : null,
-              boxShadow: active
-                  ? [BoxShadow(color: cs.primary.withValues(alpha: 0.24), blurRadius: 16)]
-                  : null,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: EdgeInsets.symmetric(horizontal: active ? 18 : 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: active ? cs.primary.withValues(alpha: 0.16) : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(
+                icon,
+                size: active ? 28 : 26,
+                color: active ? cs.primary : SwTheme.textMuted,
+                shadows: active ? [Shadow(color: cs.primary.withValues(alpha: 0.40), blurRadius: 10)] : null,
+              ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  icon,
-                  size: active ? 27 : 25,
-                  color: active ? cs.primary : SwTheme.textMuted,
-                  shadows: active
-                      ? [Shadow(color: cs.primary.withValues(alpha: 0.50), blurRadius: 10)]
-                      : null,
-                ),
-                if (active) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: cs.primary,
-                    ),
-                  ),
-                ],
-              ],
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                color: active ? cs.primary : SwTheme.textMuted,
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

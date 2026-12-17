@@ -38,6 +38,8 @@ class _LyricsSheetState extends State<LyricsSheet> {
   bool _loading = true;
   bool _fetchingOnline = false;
   int _lastActiveIdx = -1;
+  double _viewportH = 360.0;
+  static const double _itemExtent = 54.0;
 
   @override
   void initState() {
@@ -175,8 +177,13 @@ class _LyricsSheetState extends State<LyricsSheet> {
       _lastActiveIdx = idx;
       setState(() {});
       if (_scrollCtrl.hasClients) {
-        final target = (idx * 48.0 - 120.0).clamp(0.0, _scrollCtrl.position.maxScrollExtent);
-        _scrollCtrl.animateTo(target, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+        // Keep highlighted lyric centered inside the viewport (accounting for top/bottom padding = _viewportH / 2)
+        final target = (idx * _itemExtent).clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        _scrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 340),
+          curve: Curves.easeOutCubic,
+        );
       }
     }
   }
@@ -185,10 +192,11 @@ class _LyricsSheetState extends State<LyricsSheet> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final content = Padding(
-      padding: EdgeInsets.fromLTRB(widget.inline ? 16 : 20, widget.inline ? 12 : 16, widget.inline ? 16 : 20, widget.inline ? 12 : 20),
+      padding: EdgeInsets.fromLTRB(widget.inline ? 14 : 20, widget.inline ? 2 : 12, widget.inline ? 14 : 20, widget.inline ? 6 : 16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          // Top Menu moved cleanly up
           Row(
             children: [
               Expanded(
@@ -199,7 +207,7 @@ class _LyricsSheetState extends State<LyricsSheet> {
                       widget.inline ? 'Lyrics' : (widget.track['title'] as String? ?? 'Lyrics'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: widget.inline ? 15 : 18, fontWeight: FontWeight.w600),
+                      style: TextStyle(fontSize: widget.inline ? 16 : 18.5, fontWeight: FontWeight.w800, letterSpacing: -0.3),
                     ),
                     if (!widget.inline)
                       Text(widget.track['artist'] as String? ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
@@ -207,6 +215,7 @@ class _LyricsSheetState extends State<LyricsSheet> {
                 ),
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: 'Find Online Lyrics',
                 icon: _fetchingOnline
                     ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary))
@@ -214,71 +223,108 @@ class _LyricsSheetState extends State<LyricsSheet> {
                 onPressed: _fetchOnline,
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: 'Import .lrc / .txt File',
                 icon: const Icon(Icons.folder_open_rounded, size: 20, color: SwTheme.textSecondary),
                 onPressed: _pickFileLyrics,
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: 'Paste / Edit Lyrics',
                 icon: const Icon(Icons.edit_note_rounded, size: 20, color: SwTheme.textSecondary),
                 onPressed: _importCustomDialog,
               ),
               if (widget.inline && widget.onCloseInline != null)
                 IconButton(
+                  visualDensity: VisualDensity.compact,
                   tooltip: 'Back to Cover',
                   icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 24, color: Colors.white),
                   onPressed: widget.onCloseInline,
                 ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
           Expanded(
             child: _loading
                 ? Center(child: CircularProgressIndicator(color: cs.primary))
-                : _synced.isNotEmpty
-                    ? ListView.builder(
-                        controller: _scrollCtrl,
-                        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                        itemCount: _synced.length,
-                        itemBuilder: (_, i) {
-                          final active = i == _lastActiveIdx;
-                          return GestureDetector(
-                            onTap: () => widget.onSeek(_synced[i].ms),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-                              child: Text(
-                                _synced[i].text,
-                                style: TextStyle(
-                                  fontSize: active ? 17.5 : 14,
-                                  fontWeight: active ? FontWeight.w700 : FontWeight.w400,
-                                  color: active ? cs.primary : Colors.white.withValues(alpha: 0.65),
-                                  height: 1.35,
+                : ShaderMask(
+                    shaderCallback: (bounds) => const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+                      stops: [0.0, 0.16, 0.84, 1.0],
+                    ).createShader(bounds),
+                    blendMode: BlendMode.dstIn,
+                    child: LayoutBuilder(
+                      builder: (_, constraints) {
+                        _viewportH = constraints.maxHeight;
+                        final padV = (_viewportH * 0.5 - _itemExtent * 0.5).clamp(24.0, 220.0);
+                        if (_synced.isNotEmpty) {
+                          return ListView.builder(
+                            controller: _scrollCtrl,
+                            padding: EdgeInsets.symmetric(vertical: padV),
+                            itemExtent: _itemExtent,
+                            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                            itemCount: _synced.length,
+                            itemBuilder: (_, i) {
+                              final active = i == _lastActiveIdx;
+                              return GestureDetector(
+                                onTap: () => widget.onSeek(_synced[i].ms),
+                                child: Center(
+                                  child: AnimatedDefaultTextStyle(
+                                    duration: const Duration(milliseconds: 260),
+                                    curve: Curves.easeOutCubic,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: active ? 20.0 : 15.5,
+                                      fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                      letterSpacing: active ? -0.3 : -0.1,
+                                      color: active ? cs.primary : Colors.white.withValues(alpha: 0.42),
+                                      height: 1.25,
+                                      shadows: active
+                                          ? [Shadow(color: cs.primary.withValues(alpha: 0.45), blurRadius: 14)]
+                                          : null,
+                                    ),
+                                    child: Text(
+                                      _synced[i].text,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                              );
+                            },
+                          );
+                        }
+                        if (_raw != null && _raw!.isNotEmpty) {
+                          return SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 10),
+                            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                            child: Text(
+                              _raw!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, height: 1.75),
                             ),
                           );
-                        },
-                      )
-                    : (_raw != null && _raw!.isNotEmpty)
-                        ? SingleChildScrollView(
-                            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                            child: Text(_raw!, style: const TextStyle(fontSize: 14.5, height: 1.65)),
-                          )
-                        : Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Text('No lyrics found locally.', style: TextStyle(color: SwTheme.textSecondary)),
-                                const SizedBox(height: 10),
-                                FilledButton.icon(
-                                  onPressed: _fetchOnline,
-                                  icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                                  label: const Text('Search Online'),
-                                ),
-                              ],
-                            ),
+                        }
+                        return Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('No lyrics found locally.', style: TextStyle(color: SwTheme.textSecondary)),
+                              const SizedBox(height: 10),
+                              FilledButton.icon(
+                                onPressed: _fetchOnline,
+                                icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                                label: const Text('Search Online'),
+                              ),
+                            ],
                           ),
+                        );
+                      },
+                    ),
+                  ),
           ),
         ],
       ),

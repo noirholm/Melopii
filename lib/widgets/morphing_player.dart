@@ -328,16 +328,16 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
 
     const miniHeight = 62.0;
     final origin = widget.morphOriginRect;
-    final useTileMorph = origin != null && p > 0.001;
+    final hasArtOrigin = origin != null;
+    // Dual transition:
+    // - Player sheet ALWAYS morphs between Miniplayer (bottom pill) and Full Player
+    // - Album Art morphs between Playlist Tile (when hasArtOrigin) or Miniplayer art, and Full Player art
     final marginH = lerpDouble(10.0, 0.0, easedP)!;
-    final sheetRadius = useTileMorph ? lerpDouble(18.0, 0.0, easedP)! : lerpDouble(22.0, 0.0, easedP)!;
-    final sheetLeft = useTileMorph ? lerpDouble(origin.left, 0.0, easedP)! : marginH;
-    final sheetWidth = useTileMorph ? lerpDouble(origin.width, size.width, easedP)! : (size.width - marginH * 2);
-    final sheetHeight = useTileMorph ? lerpDouble(origin.height, size.height, easedP)! : lerpDouble(miniHeight, size.height, easedP)!;
-    final sheetBottom = useTileMorph
-        ? lerpDouble(size.height - origin.bottom, 0.0, easedP)!
-        : lerpDouble(widget.miniBottom + 6.0, 0.0, easedP)!;
-    final tileMorphOpacity = useTileMorph ? Curves.easeOut.transform((p * 5.0).clamp(0.0, 1.0)) : 1.0;
+    final sheetRadius = lerpDouble(22.0, 0.0, easedP)!;
+    final sheetBottom = lerpDouble(widget.miniBottom + 6.0, 0.0, easedP)!;
+    final sheetHeight = lerpDouble(miniHeight, size.height, easedP)!;
+    final sheetWidth = size.width - marginH * 2;
+    final sheetLeft = marginH;
 
     return AnimatedBuilder(
       animation: _discMorphCtrl,
@@ -352,11 +352,16 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final fullArtTop = topPad + lerpDouble(62.0, 82.0, discT)!;
 
     final miniArtSize = 44.0;
-    final miniArtLeft = useTileMorph ? 16.0 : 10.0;
-    final miniArtTop = useTileMorph ? ((origin.height - miniArtSize) / 2.0).clamp(4.0, 40.0) : (miniHeight - miniArtSize) / 2.0;
+    final miniArtLeft = 10.0;
+    final miniArtTop = (miniHeight - miniArtSize) / 2.0;
 
-    final artLeft = lerpDouble(miniArtLeft, fullArtLeft, easedP)!;
-    final artTop = lerpDouble(miniArtTop, fullArtTop, easedP)!;
+    final targetStartArtLeft = hasArtOrigin ? (origin.left + 12.0 - sheetLeft) : miniArtLeft;
+    final targetStartArtTop = hasArtOrigin
+        ? (origin.top + (origin.height - miniArtSize) / 2.0 - (size.height - sheetBottom - sheetHeight))
+        : miniArtTop;
+
+    final artLeft = lerpDouble(targetStartArtLeft, fullArtLeft, easedP)!;
+    final artTop = lerpDouble(targetStartArtTop, fullArtTop, easedP)!;
     final artSize = lerpDouble(miniArtSize, fullArtSize, easedP)!;
     final squareRadius = switch (widget.albumArtStyle) {
       AlbumArtStyle.circle || AlbumArtStyle.vinyl => fullArtSize / 2,
@@ -376,111 +381,12 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final showFullScreenVis = widget.visEnabled && widget.visMode == VisMode.fullScreen && _fsChromeHidden && p > 0.85;
     final lyricsActive = _stageMode == _CenterStageMode.lyrics && p > 0.85;
 
-    return Stack(
-      children: [
-        if (useTileMorph && miniOpacity > 0.01)
-          Positioned(
-            left: 10.0,
-            right: 10.0,
-            bottom: widget.miniBottom + 6.0 - (1.0 - miniOpacity) * 26.0,
-            height: miniHeight,
-            child: Opacity(
-              opacity: miniOpacity,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onExpand,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(22),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          Color.alphaBlend(cs.primary.withValues(alpha: 0.14), const Color(0xFF14141D)),
-                          const Color(0xFF121219),
-                        ],
-                      ),
-                    ),
-                    padding: EdgeInsets.zero,
-                    child: Stack(
-                      children: [
-                        // Liquid Fill Frosted Seek
-                        Positioned.fill(
-                          child: ListenableBuilder(
-                            listenable: widget.telemetry,
-                            builder: (_, __) {
-                              final frac = widget.telemetry.durationMs > 0
-                                  ? (widget.telemetry.positionMs / widget.telemetry.durationMs).clamp(0.0, 1.0)
-                                  : 0.0;
-                              return Align(
-                                alignment: Alignment.centerLeft,
-                                child: FractionallySizedBox(
-                                  widthFactor: frac,
-                                  heightFactor: 1.0,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        colors: [
-                                          cs.primary.withValues(alpha: 0.24),
-                                          cs.secondary.withValues(alpha: 0.14),
-                                        ],
-                                      ),
-                                      border: Border(
-                                        right: BorderSide(color: cs.primary.withValues(alpha: 0.55), width: 1.8),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: Row(
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(isDiskMode ? miniArtSize / 2 : 14),
-                                child: SizedBox(
-                                  width: miniArtSize,
-                                  height: miniArtSize,
-                                  child: widget.albumArt != null
-                                      ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
-                                      : Icon(Icons.music_note_rounded, color: cs.primary),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(title, textAlign: TextAlign.left, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                    Text(artist, textAlign: TextAlign.left, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: SwTheme.textSecondary)),
-                                  ],
-                                ),
-                              ),
-                              IconButton(
-                                icon: Icon(widget.telemetry.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: SwTheme.textPrimary),
-                                onPressed: widget.onPlayPause,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        Positioned(
-          left: sheetLeft,
-          width: sheetWidth,
-          bottom: sheetBottom,
-          height: sheetHeight,
-          child: Opacity(
-            opacity: tileMorphOpacity,
-            child: GestureDetector(
+    return Positioned(
+      left: sheetLeft,
+      width: sheetWidth,
+      bottom: sheetBottom,
+      height: sheetHeight,
+      child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: () {
           if (showFullScreenVis) {
@@ -563,14 +469,14 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                   ),
 
                 // Mini-Player Content (slides up & fades in from bottom nav like Poweramp)
-                if (!useTileMorph && miniOpacity > 0.01)
+                if (miniOpacity > 0.01)
                   Opacity(
                     opacity: miniOpacity,
                     child: Transform.translate(
                       offset: Offset(0, (1.0 - miniOpacity) * 18.0),
                       child: Stack(
                         children: [
-                          // Liquid Fill Frosted Seek across the mini-player pill
+                          // Clean Liquid-Wave Frosted Fill (no vertical bar, no border)
                           Positioned.fill(
                             child: IgnorePointer(
                               child: ListenableBuilder(
@@ -578,24 +484,14 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                 builder: (_, __) {
                                   final dur = widget.telemetry.durationMs;
                                   final ratio = dur > 0 ? (widget.telemetry.positionMs / dur).clamp(0.0, 1.0) : 0.0;
-                                  return Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: FractionallySizedBox(
-                                      widthFactor: ratio,
-                                      heightFactor: 1.0,
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              cs.primary.withValues(alpha: 0.24),
-                                              cs.secondary.withValues(alpha: 0.14),
-                                            ],
-                                          ),
-                                          border: Border(
-                                            right: BorderSide(color: cs.primary.withValues(alpha: 0.55), width: 1.8),
-                                          ),
-                                        ),
-                                      ),
+                                  return CustomPaint(
+                                    painter: _LiquidMiniSeekPainter(
+                                      progress: ratio,
+                                      phase: widget.telemetry.visPhase,
+                                      energy: (widget.telemetry.peakL + widget.telemetry.peakR) * 0.5,
+                                      primary: cs.primary,
+                                      secondary: cs.secondary,
+                                      isPlaying: widget.telemetry.isPlaying,
                                     ),
                                   );
                                 },
@@ -1220,9 +1116,6 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
           ),
         ),
       ),
-    ),
-    ),
-    ],
     );
       },
     );
@@ -1443,7 +1336,9 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                 }
                               },
                               itemBuilder: (_, idx) {
-                                final path = widget.queue[idx]['path'] as String?;
+                                final tItem = widget.queue[idx];
+                                final pItem = tItem['path'] as String?;
+                                final artKey = (tItem['artUrl'] as String?)?.isNotEmpty == true ? (tItem['artUrl'] as String) : pItem;
                                 return AnimatedBuilder(
                                   animation: _artPageCtrl,
                                   builder: (_, child) {
@@ -1473,8 +1368,8 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                     );
                                   },
                                   child: TrackArtThumbnail(
-                                    key: ValueKey(path),
-                                    path: path,
+                                    key: ValueKey(artKey),
+                                    path: artKey,
                                     size: fullArtSize,
                                     radius: 0,
                                     fallbackIcon: Icons.music_note_rounded,
@@ -1484,8 +1379,10 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                             ),
                           )
                         : TrackArtThumbnail(
-                            key: ValueKey(widget.currentTrack?['path']),
-                            path: widget.currentTrack?['path'] as String?,
+                            key: ValueKey((widget.currentTrack?['artUrl'] as String?)?.isNotEmpty == true ? widget.currentTrack!['artUrl'] : widget.currentTrack?['path']),
+                            path: (widget.currentTrack?['artUrl'] as String?)?.isNotEmpty == true
+                                ? widget.currentTrack!['artUrl'] as String?
+                                : widget.currentTrack?['path'] as String?,
                             size: fullArtSize,
                             radius: 0,
                             fallbackIcon: Icons.music_note_rounded,
@@ -2399,4 +2296,59 @@ class _FluffyRepeatPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _FluffyRepeatPainter old) => old.mode != mode || old.color != color;
+}
+
+class _LiquidMiniSeekPainter extends CustomPainter {
+  final double progress;
+  final double phase;
+  final double energy;
+  final Color primary;
+  final Color secondary;
+  final bool isPlaying;
+
+  _LiquidMiniSeekPainter({
+    required this.progress,
+    required this.phase,
+    required this.energy,
+    required this.primary,
+    required this.secondary,
+    required this.isPlaying,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0.002) return;
+    final fillX = (size.width * progress).clamp(0.0, size.width);
+    final amp = isPlaying ? (3.5 + energy.clamp(0.0, 1.0) * 6.5) : 1.5;
+    final path = Path()..moveTo(0, 0);
+    const segs = 12;
+    for (int i = 0; i <= segs; i++) {
+      final t = i / segs;
+      final y = t * size.height;
+      final wave = math.sin(t * math.pi * 2.5 - phase * 3.0) * amp;
+      final x = (fillX + wave).clamp(0.0, size.width);
+      path.lineTo(x, y);
+    }
+    path.lineTo(0, size.height);
+    path.close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            primary.withValues(alpha: 0.24 + energy * 0.10),
+            secondary.withValues(alpha: 0.14),
+          ],
+        ).createShader(Rect.fromLTWH(0, 0, fillX + amp, size.height)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidMiniSeekPainter old) =>
+      old.progress != progress ||
+      old.phase != phase ||
+      old.energy != energy ||
+      old.primary != primary ||
+      old.isPlaying != isPlaying;
 }
