@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../data/languages_regions.dart';
 import '../data/presets.dart';
 import '../engine/player_state.dart';
 import '../theme/melopii_theme.dart';
@@ -30,6 +31,7 @@ class EqTab extends StatefulWidget {
   final double reverbEchoDecay;
   final double reverbMix;
   final double rotation3d;
+  final double distance3d;
   final double pitchSemitones;
   final double loudness;
   final bool soundBoost;
@@ -40,6 +42,7 @@ class EqTab extends StatefulWidget {
   final bool globalDsp;
   final List<EqPreset> userPresets;
   final bool colorfulKnobs;
+  final String languageCode;
 
   final ValueChanged<bool> onMasterChanged;
   final ValueChanged<EqPreset> onPresetSelected;
@@ -67,6 +70,7 @@ class EqTab extends StatefulWidget {
   final ValueChanged<double>? onReverbEchoDecayChanged;
   final ValueChanged<double> onReverbMixChanged;
   final ValueChanged<double>? onRotation3dChanged;
+  final ValueChanged<double>? onDistance3dChanged;
   final ValueChanged<double>? onPitchChanged;
   final ValueChanged<double>? onLoudnessChanged;
   final ValueChanged<bool>? onSoundBoostChanged;
@@ -74,6 +78,8 @@ class EqTab extends StatefulWidget {
   final ValueChanged<double> onVolumeChanged;
   final VoidCallback? onResetToneAndVolume;
   final VoidCallback onOpenAutoEq;
+  final VoidCallback? onSwipePrevTab;
+  final VoidCallback? onSwipeNextTab;
 
   const EqTab({
     super.key,
@@ -99,6 +105,7 @@ class EqTab extends StatefulWidget {
     this.reverbEchoDecay = 30.0,
     required this.reverbMix,
     this.rotation3d = 0.0,
+    this.distance3d = 55.0,
     this.pitchSemitones = 0.0,
     this.loudness = 0.0,
     this.soundBoost = false,
@@ -109,6 +116,7 @@ class EqTab extends StatefulWidget {
     this.globalDsp = false,
     this.userPresets = const [],
     this.colorfulKnobs = true,
+    this.languageCode = 'en',
     required this.onMasterChanged,
     required this.onPresetSelected,
     required this.onSavePreset,
@@ -135,6 +143,7 @@ class EqTab extends StatefulWidget {
     this.onReverbEchoDecayChanged,
     required this.onReverbMixChanged,
     this.onRotation3dChanged,
+    this.onDistance3dChanged,
     this.onPitchChanged,
     this.onLoudnessChanged,
     this.onSoundBoostChanged,
@@ -142,6 +151,8 @@ class EqTab extends StatefulWidget {
     required this.onVolumeChanged,
     this.onResetToneAndVolume,
     required this.onOpenAutoEq,
+    this.onSwipePrevTab,
+    this.onSwipeNextTab,
   });
 
   @override
@@ -150,9 +161,164 @@ class EqTab extends StatefulWidget {
 
 class _EqTabState extends State<EqTab> {
   int _subPage = 0; // 0: Equalizer, 1: Decks & FX
+  late final PageController _eqPageCtrl;
+  bool _advDeckEnabled = true;
   int _eqViewMode = 0; // 0: 10-Band, 1: 15-Band, 2: Parametric
   int _paramBand = 0;
   double _paramQ = 1.41;
+  double _edgeOverscroll = 0.0;
+  bool _edgeSwipeTriggered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _eqPageCtrl = PageController(initialPage: _subPage);
+  }
+
+  @override
+  void dispose() {
+    _eqPageCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleSubPage([int? target]) {
+    final next = target ?? (_subPage == 0 ? 1 : 0);
+    if (next == _subPage) return;
+    HapticFeedback.selectionClick();
+    setState(() => _subPage = next);
+    _eqPageCtrl.animateToPage(
+      next,
+      duration: const Duration(milliseconds: 340),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Widget _cuteMasterPowerButton(bool value, ValueChanged<bool> onChanged, Color accent) {
+    return SubtleSpringTap(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onChanged(!value);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutBack,
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(15),
+          gradient: value
+              ? LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [accent, Color.lerp(accent, const Color(0xFFFF8FAB), 0.35)!],
+                )
+              : null,
+          color: value ? null : Colors.white.withValues(alpha: 0.09),
+          boxShadow: value
+              ? [BoxShadow(color: accent.withValues(alpha: 0.42), blurRadius: 14)]
+              : null,
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          Icons.power_settings_new_rounded,
+          size: 21,
+          color: value ? Colors.black : SwTheme.textMuted,
+        ),
+      ),
+    );
+  }
+
+  Widget _cutePowerToggle(bool value, ValueChanged<bool> onChanged, Color accent) {
+    return SubtleSpringTap(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onChanged(!value);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        width: 52,
+        height: 30,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          gradient: value
+              ? LinearGradient(colors: [accent, Color.lerp(accent, const Color(0xFFFF8FAB), 0.35)!])
+              : null,
+          color: value ? null : Colors.white.withValues(alpha: 0.10),
+          boxShadow: value
+              ? [BoxShadow(color: accent.withValues(alpha: 0.38), blurRadius: 12)]
+              : null,
+        ),
+        child: AnimatedAlign(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutBack,
+          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+          child: Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.white,
+              boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.22), blurRadius: 4)],
+            ),
+            child: Icon(
+              value ? Icons.power_settings_new_rounded : Icons.circle_outlined,
+              size: 13,
+              color: value ? accent : SwTheme.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _knobSlot(Widget knob) => knob;
+
+  Widget _knobGrid(List<Widget> knobs) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (int i = 0; i < knobs.length; i += 2) ...[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (i + 1 < knobs.length) ...[
+                Expanded(child: Center(child: knobs[i])),
+                const SizedBox(width: 12),
+                Expanded(child: Center(child: knobs[i + 1])),
+              ] else
+                Center(child: knobs[i]),
+            ],
+          ),
+          if (i + 2 < knobs.length) const SizedBox(height: 16),
+        ],
+      ],
+    );
+  }
+  Widget _deckResetPill(VoidCallback onTap) {
+    return SubtleSpringTap(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.refresh_rounded, size: 13, color: SwTheme.textSecondary),
+            SizedBox(width: 4),
+            Text('Reset', style: TextStyle(fontSize: 11.5, color: SwTheme.textSecondary, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
 
   static const _k15Labels = [
     '25', '40', '62', '100', '160', '250', '400', '630', '1k', '1.6k', '2.5k', '4k', '6.3k', '10k', '16k'
@@ -161,7 +327,6 @@ class _EqTabState extends State<EqTab> {
   Future<void> _openPresetsDropdown(BuildContext btnCtx) async {
     final box = btnCtx.findRenderObject() as RenderBox;
     final pos = box.localToGlobal(Offset.zero);
-    final screen = MediaQuery.of(btnCtx).size;
     final all = [...widget.userPresets, ...kSoundWebsPresets];
     final items = <SwMenuOption<String>>[
       const SwMenuOption(value: '__save__', label: 'Save Current Preset', icon: Icons.add_circle_outline_rounded),
@@ -175,10 +340,11 @@ class _EqTabState extends State<EqTab> {
     ];
     final chosen = await showSwMenu<String>(
       context: btnCtx,
+      maxHeight: 300,
       position: RelativeRect.fromLTRB(
         pos.dx,
         pos.dy + box.size.height + 6,
-        screen.width - pos.dx - box.size.width,
+        0,
         0,
       ),
       items: items,
@@ -202,144 +368,131 @@ class _EqTabState extends State<EqTab> {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 10),
             child: Row(
               children: [
-                const Text(
-                  'Equalizer',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.4),
+                Expanded(
+                  child: Text(
+                    MelopiiL10n.label(widget.languageCode, 'equalizer'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.6,
+                      shadows: [Shadow(color: cs.primary.withValues(alpha: 0.24), blurRadius: 12)],
+                    ),
+                  ),
                 ),
-                const Spacer(),
-                // Presets Dropdown Menu Pill on top right of EQ toggles
-                Builder(
-                  builder: (btnCtx) => SubtleSpringTap(
-                    onTap: () => _openPresetsDropdown(btnCtx),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: cs.primary.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.tune_rounded, size: 14, color: cs.primary),
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 88),
-                            child: Text(
-                              widget.presetName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary),
-                            ),
+                const SizedBox(width: 6),
+                SubtleSpringTap(
+                  onTap: () => _toggleSubPage(),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: _subPage == 1
+                          ? cs.primary.withValues(alpha: 0.24)
+                          : Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: _subPage == 1
+                          ? [BoxShadow(color: cs.primary.withValues(alpha: 0.25), blurRadius: 12)]
+                          : null,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _subPage == 1 ? Icons.equalizer_rounded : Icons.auto_awesome_rounded,
+                          size: 14,
+                          color: _subPage == 1 ? cs.primary : SwTheme.textPrimary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          _subPage == 1 ? 'EQ' : MelopiiL10n.label(widget.languageCode, 'advanced'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: _subPage == 1 ? cs.primary : SwTheme.textPrimary,
                           ),
-                          const SizedBox(width: 2),
-                          Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: cs.primary),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
                 const SizedBox(width: 6),
                 SubtleSpringTap(
                   onTap: widget.onOpenAutoEq,
-                  child: GlassSurface(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                    radius: 18,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
                     child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.headphones_rounded, size: 14, color: cs.primary),
+                        Icon(Icons.headphones_rounded, size: 13, color: cs.primary),
                         const SizedBox(width: 4),
-                        const Text('AutoEQ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                        const Text('AutoEQ', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                Switch(
-                  value: widget.masterEnabled,
-                  activeColor: cs.primary,
-                  onChanged: widget.onMasterChanged,
-                ),
+                const SizedBox(width: 6),
+                _cuteMasterPowerButton(widget.masterEnabled, widget.onMasterChanged, cs.primary),
               ],
             ),
           ),
 
-          // Two-Tab Switcher: Equalizer | Decks & FX
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-            child: Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                children: [
-                  _tabButton('Equalizer', Icons.equalizer_rounded, 0, cs),
-                  _tabButton('Decks & FX', Icons.album_rounded, 1, cs),
-                ],
-              ),
-            ),
-          ),
-
           Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              switchInCurve: const Interval(0.32, 1.0, curve: Curves.easeOutCubic),
-              switchOutCurve: const Interval(0.0, 0.36, curve: Curves.easeInCubic),
-              transitionBuilder: (child, anim) => FadeTransition(
-                opacity: anim,
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.96, end: 1.0).animate(anim),
-                  child: child,
-                ),
-              ),
-              child: _subPage == 0
-                  ? _buildMainEqPage(cs)
-                  : _buildDecksAndFxPage(cs),
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (n) {
+                if (n is ScrollStartNotification) {
+                  _edgeOverscroll = 0.0;
+                  _edgeSwipeTriggered = false;
+                } else if (n is OverscrollNotification && !_edgeSwipeTriggered) {
+                  _edgeOverscroll += n.overscroll;
+                  if (_subPage == 0 && _edgeOverscroll < -24.0) {
+                    _edgeSwipeTriggered = true;
+                    widget.onSwipePrevTab?.call();
+                  } else if (_subPage == 1 && _edgeOverscroll > 24.0) {
+                    _edgeSwipeTriggered = true;
+                    widget.onSwipeNextTab?.call();
+                  }
+                } else if (n is ScrollEndNotification) {
+                  _edgeOverscroll = 0.0;
+                  _edgeSwipeTriggered = false;
+                }
+                return false;
+              },
+              child: PageView.builder(
+              controller: _eqPageCtrl,
+              physics: const ClampingScrollPhysics(),
+              onPageChanged: (p) => setState(() => _subPage = p),
+              itemCount: 2,
+              itemBuilder: (_, idx) {
+                final page = idx == 0 ? _buildMainEqPage(cs) : _buildDecksAndFxPage(cs);
+                return AnimatedBuilder(
+                  animation: _eqPageCtrl,
+                  builder: (_, child) {
+                    final cur = _eqPageCtrl.hasClients && _eqPageCtrl.position.haveDimensions
+                        ? (_eqPageCtrl.page ?? _subPage.toDouble())
+                        : _subPage.toDouble();
+                    final dist = (cur - idx).abs().clamp(0.0, 1.0);
+                    return Transform.scale(
+                      scale: 1.0 - dist * 0.07,
+                      child: Opacity(opacity: (1.0 - dist * 0.45).clamp(0.0, 1.0), child: child),
+                    );
+                  },
+                  child: page,
+                );
+              },
+            ),
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _tabButton(String label, IconData icon, int index, ColorScheme cs) {
-    final active = _subPage == index;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          if (_subPage != index) {
-            HapticFeedback.selectionClick();
-            setState(() => _subPage = index);
-          }
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOutQuart,
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(
-            color: active ? cs.primary.withValues(alpha: 0.22) : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 15, color: active ? cs.primary : SwTheme.textSecondary),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: active ? cs.primary : SwTheme.textSecondary,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -357,15 +510,35 @@ class _EqTabState extends State<EqTab> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      Icon(Icons.auto_awesome_rounded, size: 15, color: cs.primary),
-                      const SizedBox(width: 6),
-                      Text(
-                        widget.presetName,
-                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: cs.primary),
+                  Builder(
+                    builder: (btnCtx) => SubtleSpringTap(
+                      onTap: () => _openPresetsDropdown(btnCtx),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: cs.primary.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.tune_rounded, size: 13, color: cs.primary),
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 112),
+                              child: Text(
+                                widget.presetName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.primary),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: cs.primary),
+                          ],
+                        ),
                       ),
-                    ],
+                    ),
                   ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -677,60 +850,67 @@ class _EqTabState extends State<EqTab> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Switch(
-                    value: widget.toneEnabled,
-                    activeColor: cs.primary,
-                    onChanged: widget.onToneEnabledChanged,
-                  ),
+                  _cutePowerToggle(widget.toneEnabled, widget.onToneEnabledChanged, const Color(0xFFFF8FAB)),
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  RotaryKnob(
-                    label: 'Bass',
-                    value: widget.bass,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 50,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: widget.onBassChanged,
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                opacity: widget.toneEnabled ? 1.0 : 0.35,
+                child: IgnorePointer(
+                  ignoring: !widget.toneEnabled,
+                  child: Column(
+                    children: [
+                      _knobGrid([
+                        _knobSlot(RotaryKnob(
+                          label: 'Bass',
+                          value: widget.bass,
+                          min: 0,
+                          max: 100,
+                          defaultValue: 50,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFFFF8FAB),
+                          valueLabel: (v) => '${v.round()}%',
+                          onChanged: widget.onBassChanged,
+                        )),
+                        _knobSlot(RotaryKnob(
+                          label: 'Treble',
+                          value: widget.treble,
+                          min: 0,
+                          max: 100,
+                          defaultValue: 50,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFF72EFDD),
+                          valueLabel: (v) => '${v.round()}%',
+                          onChanged: widget.onTrebleChanged,
+                        )),
+                        _knobSlot(RotaryKnob(
+                          label: 'Volume',
+                          value: widget.volumePercent,
+                          min: 0,
+                          max: 100,
+                          defaultValue: 75,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFFC77DFF),
+                          valueLabel: (v) => '${v.round()}%',
+                          onChanged: widget.onVolumeChanged,
+                        )),
+                      ]),
+                      const SizedBox(height: 8),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Limit (Anti-Clipping)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Threshold ${widget.limiterThreshold.toStringAsFixed(1)} dB',
+                          style: const TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
+                        ),
+                        value: widget.limiterEnabled,
+                        activeColor: cs.primary,
+                        onChanged: widget.onLimiterEnabledChanged,
+                      ),
+                    ],
                   ),
-                  RotaryKnob(
-                    label: 'Treble',
-                    value: widget.treble,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 50,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: widget.onTrebleChanged,
-                  ),
-                  RotaryKnob(
-                    label: 'Volume',
-                    value: widget.volumePercent,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 75,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: widget.onVolumeChanged,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Limit (Anti-Clipping)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                subtitle: Text(
-                  'Threshold ${widget.limiterThreshold.toStringAsFixed(1)} dB',
-                  style: const TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
                 ),
-                value: widget.limiterEnabled,
-                activeColor: cs.primary,
-                onChanged: widget.onLimiterEnabledChanged,
               ),
             ],
           ),
@@ -750,51 +930,60 @@ class _EqTabState extends State<EqTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text('MASTER DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
-                  Switch(
-                    value: widget.soundstageEnabled,
-                    activeColor: cs.primary,
-                    onChanged: widget.onSoundstageEnabledChanged,
-                  ),
+                  const Spacer(),
+                  _deckResetPill(() {
+                    widget.onBalanceChanged(0);
+                    widget.onVirtualizationChanged?.call(0);
+                    widget.onTempoChanged?.call(1.0);
+                  }),
+                  const SizedBox(width: 8),
+                  _cutePowerToggle(widget.soundstageEnabled, widget.onSoundstageEnabledChanged, const Color(0xFF72EFDD)),
                 ],
               ),
-              const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  RotaryKnob(
-                    label: 'Balance',
-                    value: widget.balance,
-                    min: -100,
-                    max: 100,
-                    defaultValue: 0,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => v.abs() < 2 ? 'Center' : (v < 0 ? 'L${(-v).round()}' : 'R${v.round()}'),
-                    onChanged: widget.onBalanceChanged,
-                  ),
-                  RotaryKnob(
-                    label: 'Virtualize',
-                    value: widget.virtualization,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 0,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: (v) => widget.onVirtualizationChanged?.call(v),
-                  ),
-                  RotaryKnob(
-                    label: 'Tempo',
-                    value: widget.tempo,
-                    min: 0.5,
-                    max: 2.0,
-                    defaultValue: 1.0,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.toStringAsFixed(2)}x',
-                    onChanged: (v) => widget.onTempoChanged?.call(v),
-                  ),
-                ],
+              const SizedBox(height: 10),
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                opacity: widget.soundstageEnabled ? 1.0 : 0.35,
+                child: IgnorePointer(
+                  ignoring: !widget.soundstageEnabled,
+                  child: _knobGrid([
+                    _knobSlot(RotaryKnob(
+                      label: 'Balance',
+                      value: widget.balance,
+                      min: -100,
+                      max: 100,
+                      defaultValue: 0,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFF72EFDD),
+                      valueLabel: (v) => v.abs() < 2 ? 'Center' : (v < 0 ? 'L${(-v).round()}' : 'R${v.round()}'),
+                      onChanged: widget.onBalanceChanged,
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Virtualize',
+                      value: widget.virtualization,
+                      min: 0,
+                      max: 100,
+                      defaultValue: 0,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFFC77DFF),
+                      valueLabel: (v) => '${v.round()}%',
+                      onChanged: (v) => widget.onVirtualizationChanged?.call(v),
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Tempo',
+                      value: widget.tempo,
+                      min: 0.5,
+                      max: 2.0,
+                      defaultValue: 1.0,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFFFFB5A7),
+                      valueLabel: (v) => '${v.toStringAsFixed(2)}x',
+                      onChanged: (v) => widget.onTempoChanged?.call(v),
+                    )),
+                  ]),
+                ),
               ),
             ],
           ),
@@ -807,87 +996,96 @@ class _EqTabState extends State<EqTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text('REVERB DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
-                  Switch(
-                    value: widget.reverbEnabled,
-                    activeColor: cs.primary,
-                    onChanged: widget.onReverbEnabledChanged,
-                  ),
+                  const Spacer(),
+                  _deckResetPill(() {
+                    widget.onReverbRoomChanged(45);
+                    widget.onReverbDampingChanged(40);
+                    widget.onReverbPreDelayChanged?.call(18);
+                    widget.onReverbWidthChanged?.call(75);
+                    widget.onReverbEchoDecayChanged?.call(30);
+                    widget.onReverbMixChanged(22);
+                  }),
+                  const SizedBox(width: 8),
+                  _cutePowerToggle(widget.reverbEnabled, widget.onReverbEnabledChanged, const Color(0xFFC77DFF)),
                 ],
               ),
-              const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  RotaryKnob(
-                    label: 'Room Size',
-                    value: widget.reverbRoom,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 45,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: widget.onReverbRoomChanged,
-                  ),
-                  RotaryKnob(
-                    label: 'Damping',
-                    value: widget.reverbDamping,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 40,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: widget.onReverbDampingChanged,
-                  ),
-                  RotaryKnob(
-                    label: 'Pre-Delay',
-                    value: widget.reverbPreDelay,
-                    min: 0,
-                    max: 150,
-                    defaultValue: 18,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}ms',
-                    onChanged: (v) => widget.onReverbPreDelayChanged?.call(v),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  RotaryKnob(
-                    label: 'Width',
-                    value: widget.reverbWidth,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 75,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: (v) => widget.onReverbWidthChanged?.call(v),
-                  ),
-                  RotaryKnob(
-                    label: 'Echo Decay',
-                    value: widget.reverbEchoDecay,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 30,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: (v) => widget.onReverbEchoDecayChanged?.call(v),
-                  ),
-                  RotaryKnob(
-                    label: 'Wet Mix',
-                    value: widget.reverbMix,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 22,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: widget.onReverbMixChanged,
-                  ),
-                ],
+              const SizedBox(height: 10),
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                opacity: widget.reverbEnabled ? 1.0 : 0.35,
+                child: IgnorePointer(
+                  ignoring: !widget.reverbEnabled,
+                  child: _knobGrid([
+                    _knobSlot(RotaryKnob(
+                      label: 'Room Size',
+                      value: widget.reverbRoom,
+                      min: 0,
+                      max: 100,
+                      defaultValue: 45,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFFC77DFF),
+                      valueLabel: (v) => '${v.round()}%',
+                      onChanged: widget.onReverbRoomChanged,
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Damping',
+                      value: widget.reverbDamping,
+                      min: 0,
+                      max: 100,
+                      defaultValue: 40,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFFFF8FAB),
+                      valueLabel: (v) => '${v.round()}%',
+                      onChanged: widget.onReverbDampingChanged,
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Pre-Delay',
+                      value: widget.reverbPreDelay,
+                      min: 0,
+                      max: 150,
+                      defaultValue: 18,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFF72EFDD),
+                      valueLabel: (v) => '${v.round()}ms',
+                      onChanged: (v) => widget.onReverbPreDelayChanged?.call(v),
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Width',
+                      value: widget.reverbWidth,
+                      min: 0,
+                      max: 100,
+                      defaultValue: 75,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFF80ED99),
+                      valueLabel: (v) => '${v.round()}%',
+                      onChanged: (v) => widget.onReverbWidthChanged?.call(v),
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Echo Decay',
+                      value: widget.reverbEchoDecay,
+                      min: 0,
+                      max: 100,
+                      defaultValue: 30,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFFFFB5A7),
+                      valueLabel: (v) => '${v.round()}%',
+                      onChanged: (v) => widget.onReverbEchoDecayChanged?.call(v),
+                    )),
+                    _knobSlot(RotaryKnob(
+                      label: 'Wet Mix',
+                      value: widget.reverbMix,
+                      min: 0,
+                      max: 100,
+                      defaultValue: 22,
+                      colorfulArcs: widget.colorfulKnobs,
+                      animeColor: const Color(0xFFFFD166),
+                      valueLabel: (v) => '${v.round()}%',
+                      onChanged: widget.onReverbMixChanged,
+                    )),
+                  ]),
+                ),
               ),
             ],
           ),
@@ -899,42 +1097,96 @@ class _EqTabState extends State<EqTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('ADVANCED DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
-              const SizedBox(height: 12),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  RotaryKnob(
-                    label: '3D Rotate',
-                    value: widget.rotation3d,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 0,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: (v) => widget.onRotation3dChanged?.call(v),
-                  ),
-                  RotaryKnob(
-                    label: 'Pitch',
-                    value: widget.pitchSemitones,
-                    min: -12,
-                    max: 12,
-                    defaultValue: 0,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v >= 0 ? '+' : ''}${v.toStringAsFixed(1)}st',
-                    onChanged: (v) => widget.onPitchChanged?.call(v),
-                  ),
-                  RotaryKnob(
-                    label: 'Loudness',
-                    value: widget.loudness,
-                    min: 0,
-                    max: 100,
-                    defaultValue: 0,
-                    colorfulArcs: widget.colorfulKnobs,
-                    valueLabel: (v) => '${v.round()}%',
-                    onChanged: (v) => widget.onLoudnessChanged?.call(v),
-                  ),
+                  Text('ADVANCED DECK', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                  const Spacer(),
+                  _deckResetPill(() {
+                    widget.onRotation3dChanged?.call(0);
+                    widget.onDistance3dChanged?.call(55);
+                    widget.onPitchChanged?.call(0);
+                    widget.onLoudnessChanged?.call(0);
+                  }),
+                  const SizedBox(width: 8),
+                  _cutePowerToggle(_advDeckEnabled, (v) {
+                    setState(() => _advDeckEnabled = v);
+                    if (!v) {
+                      widget.onRotation3dChanged?.call(0);
+                      widget.onDistance3dChanged?.call(55);
+                      widget.onPitchChanged?.call(0);
+                      widget.onLoudnessChanged?.call(0);
+                    }
+                  }, const Color(0xFFFFD166)),
                 ],
+              ),
+              const SizedBox(height: 12),
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                opacity: _advDeckEnabled ? 1.0 : 0.35,
+                child: IgnorePointer(
+                  ignoring: !_advDeckEnabled,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _knobGrid([
+                        _knobSlot(RotaryKnob(
+                          label: 'Pitch',
+                          value: widget.pitchSemitones,
+                          min: -12,
+                          max: 12,
+                          defaultValue: 0,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFFFF8FAB),
+                          valueLabel: (v) => '${v >= 0 ? '+' : ''}${v.toStringAsFixed(1)}st',
+                          onChanged: (v) => widget.onPitchChanged?.call(v),
+                        )),
+                        _knobSlot(RotaryKnob(
+                          label: 'Loudness',
+                          value: widget.loudness,
+                          min: 0,
+                          max: 100,
+                          defaultValue: 0,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFFFFD166),
+                          valueLabel: (v) => '${v.round()}%',
+                          onChanged: (v) => widget.onLoudnessChanged?.call(v),
+                        )),
+                      ]),
+                      const SizedBox(height: 8),
+                      Center(
+                        child: Text(
+                          '3D SURROUND AUDIO',
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 1.1, color: cs.primary.withValues(alpha: 0.85)),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _knobGrid([
+                        _knobSlot(RotaryKnob(
+                          label: '3D Speed',
+                          value: widget.rotation3d,
+                          min: 0,
+                          max: 100,
+                          defaultValue: 0,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFF72EFDD),
+                          valueLabel: (v) => '${v.round()}%',
+                          onChanged: (v) => widget.onRotation3dChanged?.call(v),
+                        )),
+                        _knobSlot(RotaryKnob(
+                          label: '3D Distance',
+                          value: widget.distance3d,
+                          min: 0,
+                          max: 100,
+                          defaultValue: 55,
+                          colorfulArcs: widget.colorfulKnobs,
+                          animeColor: const Color(0xFFB39DDB),
+                          valueLabel: (v) => '${v.round()}%',
+                          onChanged: (v) => widget.onDistance3dChanged?.call(v),
+                        )),
+                      ]),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -946,7 +1198,18 @@ class _EqTabState extends State<EqTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('SOUND ENHANCEMENT', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+              Row(
+                children: [
+                  Text('SOUND ENHANCEMENT', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: cs.primary)),
+                  const Spacer(),
+                  _deckResetPill(() {
+                    widget.onSoundBoostChanged?.call(false);
+                    widget.onSoundOptimizeChanged?.call(false);
+                    widget.onMonoChanged?.call(false);
+                    widget.onGlobalDspChanged?.call(false);
+                  }),
+                ],
+              ),
               const SizedBox(height: 6),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

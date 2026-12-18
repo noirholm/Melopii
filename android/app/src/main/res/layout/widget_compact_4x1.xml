@@ -74,6 +74,14 @@
                 android:layout_height="34dp"
                 android:background="@android:color/transparent"
                 android:src="@drawable/ic_widget_next" />
+
+            <ImageButton
+                android:id="@+id/widget_config"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginStart="4dp"
+                android:background="@android:color/transparent"
+                android:src="@drawable/ic_widget_config" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

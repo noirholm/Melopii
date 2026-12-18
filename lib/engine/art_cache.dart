@@ -1,5 +1,4 @@
 import 'dart:collection';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,12 +15,21 @@ class AlbumArtCache {
   AlbumArtCache._();
 
   static const _channel = MethodChannel('com.nholm.melopii/system');
-  static const int _maxEntries = 140;
+  static const int _maxEntries = 320;
 
   final LinkedHashMap<String, Uint8List?> _cache = LinkedHashMap();
   final Map<String, Future<Uint8List?>> _inflight = {};
 
   Uint8List? getCached(String path) => _cache[path];
+
+  void prefetch(Iterable<String> keys) {
+    int count = 0;
+    for (final k in keys) {
+      if (k.isEmpty || _cache.containsKey(k) || _inflight.containsKey(k)) continue;
+      load(k);
+      if (++count >= 12) break;
+    }
+  }
 
   void clear() {
     _cache.clear();
@@ -128,8 +136,8 @@ class _TrackArtThumbnailState extends State<TrackArtThumbnail> {
   }
 }
 
-/// Subtle animated breathing Melopii tile-icon placeholder when no cover art is available.
-class AnimatedMelopiiPlaceholder extends StatefulWidget {
+/// Fast cached Melopii square placeholder when no cover art is available.
+class AnimatedMelopiiPlaceholder extends StatelessWidget {
   final double size;
   final Color color;
 
@@ -140,53 +148,16 @@ class AnimatedMelopiiPlaceholder extends StatefulWidget {
   });
 
   @override
-  State<AnimatedMelopiiPlaceholder> createState() => _AnimatedMelopiiPlaceholderState();
-}
-
-class _AnimatedMelopiiPlaceholderState extends State<AnimatedMelopiiPlaceholder>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final iconSize = (widget.size * 0.56).clamp(16.0, 140.0);
-    return Center(
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (_, __) {
-          final t = Curves.easeInOut.transform(_ctrl.value);
-          return Transform.scale(
-            scale: 0.92 + t * 0.10,
-            child: Opacity(
-              opacity: 0.55 + t * 0.30,
-              child: Image.asset(
-                'assets/ic_tile_melopii.png',
-                width: iconSize,
-                height: iconSize,
-                fit: BoxFit.contain,
-                color: widget.color,
-                colorBlendMode: BlendMode.srcIn,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-          );
-        },
-      ),
+    final decodePx = (size * 2).round().clamp(64, 512);
+    return Image.asset(
+      'assets/no_art_square.png',
+      width: size,
+      height: size,
+      cacheWidth: decodePx,
+      cacheHeight: decodePx,
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
     );
   }
 }

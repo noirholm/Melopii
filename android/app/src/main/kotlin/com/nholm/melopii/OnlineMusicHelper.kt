@@ -10,6 +10,13 @@ import android.os.Environment
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.MediaFormat as NpMediaFormat
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -58,6 +65,94 @@ class OnlineMusicHelper(private val context: Context) {
     private val artCache = HashMap<String, ByteArray>()
     private val saavnUrlMap = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    @Volatile
+    private var newPipeReady = false
+
+    @Volatile
+    private var cachedHiFiApi: List<String> = emptyList()
+    @Volatile
+    private var cachedHiFiStream: List<String> = emptyList()
+
+    private val defaultHiFiApi = listOf(
+        "https://arran.monochrome.tf",
+        "https://api.monochrome.tf",
+        "https://tidal.kinoplus.online",
+        "https://wolf.qqdl.site",
+        "https://hund.qqdl.site"
+    )
+    private val defaultHiFiStream = listOf(
+        "https://arran.monochrome.tf",
+        "https://hifi.p1nkhamster.xyz",
+        "https://wolf.qqdl.site",
+        "https://hund.qqdl.site"
+    )
+
+    private fun ensureMonochromeInstances() {
+        if (cachedHiFiApi.isNotEmpty() && cachedHiFiStream.isNotEmpty()) return
+        val json = httpGet("https://monochrome.st/instances.json", mapOf("User-Agent" to webRemix.userAgent), connectTimeoutMs = 3500)
+        val root = json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val apis = mutableListOf<String>()
+        val streams = mutableListOf<String>()
+        root?.optJSONArray("api")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i).trimEnd('/')
+                if (u.startsWith("http")) apis.add(u)
+            }
+        }
+        root?.optJSONArray("streaming")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i).trimEnd('/')
+                if (u.startsWith("http")) streams.add(u)
+            }
+        }
+        cachedHiFiApi = if (apis.isNotEmpty()) apis else defaultHiFiApi
+        cachedHiFiStream = if (streams.isNotEmpty()) streams else defaultHiFiStream
+    }
+
+    private class NewPipeDownloader(private val ua: String) : Downloader() {
+        override fun execute(request: Request): Response {
+            val conn = (URL(request.url()).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 10000
+                readTimeout = 15000
+                requestMethod = request.httpMethod()
+                setRequestProperty("User-Agent", ua)
+                request.headers().forEach { (k, vals) ->
+                    if (vals.isNotEmpty()) setRequestProperty(k, vals.joinToString(", "))
+                }
+                val body = request.dataToSend()
+                if (body != null && body.isNotEmpty()) {
+                    doOutput = true
+                    outputStream.use { it.write(body) }
+                }
+            }
+            val code = conn.responseCode
+            val msg = conn.responseMessage ?: ""
+            val headers = conn.headerFields.filterKeys { it != null }
+            val respBody = runCatching {
+                val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+                stream?.bufferedReader()?.use { it.readText() } ?: ""
+            }.getOrDefault("")
+            val latestUrl = conn.url?.toString() ?: request.url()
+            conn.disconnect()
+            return Response(code, msg, headers, respBody, latestUrl)
+        }
+    }
+
+    private fun ensureNewPipeInit() {
+        if (newPipeReady) return
+        synchronized(this) {
+            if (!newPipeReady) {
+                runCatching {
+                    NewPipe.init(NewPipeDownloader(webRemix.userAgent))
+                    newPipeReady = true
+                }.onFailure {
+                    Log.w("Melopii_Nholm", "NewPipe init error: ${it.message}")
+                }
+            }
+        }
+    }
+
     private fun decodeHtml(s: String): String {
         return s.replace("&amp;", "&")
             .replace("&quot;", "\"")
@@ -66,12 +161,126 @@ class OnlineMusicHelper(private val context: Context) {
             .replace("&gt;", ">")
     }
 
-    fun searchOnline(query: String, limit: Int = 25): List<Map<String, Any>> {
+    fun searchOnline(query: String, limit: Int = 25, hl: String = "en", gl: String = "US"): List<Map<String, Any>> {
         if (query.isBlank()) return emptyList()
-        val saavnHits = searchSaavn(query, limit)
-        if (saavnHits.size >= 8) return saavnHits.take(limit)
-        val audiusHits = searchAudius(query, (limit - saavnHits.size).coerceAtLeast(6))
-        return (saavnHits + audiusHits).take(limit)
+        val pool = Executors.newFixedThreadPool(4)
+        val ytFuture = pool.submit(Callable<List<Map<String, Any>>> {
+            val yt = searchOnlineInternal(query, limit.coerceAtMost(15), "EgWKAQIIAWoKEAMQBBAJEAoQBQ==", hl, gl)
+                .ifEmpty { searchOnlineInternal(query, limit.coerceAtMost(15), null, hl, gl) }
+            if (yt.isNotEmpty()) yt else searchYtViaNewPipe(query, limit.coerceAtMost(12))
+        })
+        val saavnFuture = pool.submit(Callable<List<Map<String, Any>>> {
+            searchSaavn(query, limit.coerceAtMost(15))
+        })
+        val hifiFuture = pool.submit(Callable<List<Map<String, Any>>> {
+            searchHiFi(query, 8)
+        })
+        val audiusFuture = pool.submit(Callable<List<Map<String, Any>>> {
+            searchAudius(query, 8)
+        })
+
+        val saavnHits = runCatching { saavnFuture.get() }.getOrDefault(emptyList())
+        val ytHits = runCatching { ytFuture.get() }.getOrDefault(emptyList())
+        val hifiHits = runCatching { hifiFuture.get() }.getOrDefault(emptyList())
+        val audiusHits = runCatching { audiusFuture.get() }.getOrDefault(emptyList())
+        pool.shutdown()
+
+        val seen = HashSet<String>()
+        val merged = mutableListOf<Map<String, Any>>()
+        fun addUnique(list: List<Map<String, Any>>) {
+            for (item in list) {
+                if (merged.size >= limit) break
+                val t = (item["title"] as? String ?: "").lowercase().replace(Regex("[^a-z0-9]"), "")
+                val a = (item["artist"] as? String ?: "").lowercase().replace(Regex("[^a-z0-9]"), "")
+                val key = "$t|$a"
+                if (t.isNotEmpty() && seen.add(key)) {
+                    merged.add(item)
+                }
+            }
+        }
+        // Interleave top mainstream hits from YT Music + JioSaavn + Monochrome HiFi + Audius
+        addUnique(ytHits.take(6))
+        addUnique(saavnHits.take(6))
+        addUnique(hifiHits.take(4))
+        addUnique(ytHits.drop(6))
+        addUnique(saavnHits.drop(6))
+        addUnique(audiusHits)
+        return merged.take(limit)
+    }
+
+    fun searchYtViaNewPipe(query: String, limit: Int = 12): List<Map<String, Any>> {
+        ensureNewPipeInit()
+        return runCatching {
+            val ext = ServiceList.YouTube.getSearchExtractor(query.trim(), listOf("music_songs"), null)
+            ext.fetchPage()
+            val out = mutableListOf<Map<String, Any>>()
+            for (item in ext.initialPage.items) {
+                if (out.size >= limit) break
+                if (item !is StreamInfoItem) continue
+                val url = item.url ?: continue
+                val vid = Regex("[?&]v=([a-zA-Z0-9_-]{6,})").find(url)?.groupValues?.get(1) ?: continue
+                val title = item.name?.takeIf { it.isNotBlank() } ?: continue
+                val artist = item.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube Music"
+                val durMs = if (item.duration > 0) item.duration * 1000L else 0L
+                val artUrl = item.thumbnails.lastOrNull()?.url.orEmpty()
+                out.add(mapOf(
+                    "id" to vid.hashCode(),
+                    "videoId" to "online://$vid",
+                    "path" to "online://$vid",
+                    "title" to title,
+                    "artist" to artist,
+                    "album" to "YT Music Stream",
+                    "durationMs" to durMs,
+                    "folder" to "Online Streams",
+                    "artUrl" to artUrl,
+                    "isOnline" to true
+                ))
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun searchHiFi(query: String, limit: Int = 8): List<Map<String, Any>> {
+        ensureMonochromeInstances()
+        val enc = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        for (base in cachedHiFiApi.take(4)) {
+            val json = httpGet("$base/search/?s=$enc", mapOf("User-Agent" to webRemix.userAgent), connectTimeoutMs = 2500)
+                ?: continue
+            val root = runCatching { JSONObject(json) }.getOrNull() ?: continue
+            val items = root.optJSONObject("data")?.optJSONArray("items")
+                ?: root.optJSONArray("items")
+                ?: continue
+            val out = mutableListOf<Map<String, Any>>()
+            for (i in 0 until items.length().coerceAtMost(limit)) {
+                val t = items.optJSONObject(i) ?: continue
+                val id = t.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val title = t.optString("title").takeIf { it.isNotBlank() } ?: continue
+                val artist = t.optJSONObject("artist")?.optString("name")
+                    ?: t.optJSONArray("artists")?.optJSONObject(0)?.optString("name")
+                    ?: "HiFi Stream"
+                val albumObj = t.optJSONObject("album")
+                val album = albumObj?.optString("title").orEmpty().ifBlank { "HiFi Lossless" }
+                val coverUuid = albumObj?.optString("cover").orEmpty()
+                val artUrl = if (coverUuid.isNotBlank()) {
+                    "https://resources.tidal.com/images/${coverUuid.replace('-', '/')}/640x640.jpg"
+                } else ""
+                val durMs = t.optLong("duration", 0L) * 1000L
+                out.add(mapOf(
+                    "id" to id.hashCode(),
+                    "videoId" to "hifi://$id",
+                    "path" to "hifi://$id",
+                    "title" to title,
+                    "artist" to artist,
+                    "album" to album,
+                    "durationMs" to durMs,
+                    "folder" to "Online Streams",
+                    "artUrl" to artUrl,
+                    "isOnline" to true
+                ))
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return emptyList()
     }
 
     fun searchSaavn(query: String, limit: Int = 20): List<Map<String, Any>> {
@@ -159,15 +368,63 @@ class OnlineMusicHelper(private val context: Context) {
         return out
     }
 
-    fun getHomeFeed(): List<Map<String, Any>> {
-        val sections = listOf(
-            "Global Mainstream Hits" to {
-                (searchSaavn("The Weeknd", 6) + searchSaavn("Taylor Swift", 6)).distinctBy { it["path"] }
-            },
-            "Trending Pop & R&B" to { searchSaavn("Sabrina Carpenter", 10) },
-            "Desi & Bollywood Hits" to { searchSaavn("Arijit Singh", 10) },
-            "Electronic & Indie" to { getAudiusTrending("Electronic", 10) }
-        )
+    fun getHomeFeed(regionCode: String = "GLOBAL", hl: String = "en"): List<Map<String, Any>> {
+        val sections: List<Pair<String, () -> List<Map<String, Any>>>> = when (regionCode.uppercase()) {
+            "BD" -> listOf(
+                "Bangladesh Top Hits" to {
+                    (searchSaavn("Pritom Hasan", 6) + searchSaavn("Tahsan", 6)).distinctBy { it["path"] }
+                },
+                "Bangla & Desi Favorites" to { searchSaavn("Arijit Singh", 10) },
+                "Global Mainstream" to { searchSaavn("The Weeknd", 10) },
+                "Electronic & Indie" to { getAudiusTrending("Electronic", 10) }
+            )
+            "IN" -> listOf(
+                "Bollywood & Hindi Hits" to { searchSaavn("Arijit Singh", 10) },
+                "Tamil & Telugu Hits" to {
+                    (searchSaavn("Anirudh Ravichander", 6) + searchSaavn("Sid Sriram", 6)).distinctBy { it["path"] }
+                },
+                "Global Mainstream" to { searchSaavn("The Weeknd", 10) },
+                "Electronic & Indie" to { getAudiusTrending("Electronic", 10) }
+            )
+            "JP" -> listOf(
+                "J-Pop & Anime Hits" to {
+                    (searchOnline("YOASOBI", 6) + searchOnline("Ado", 6)).distinctBy { it["path"] }
+                },
+                "Tokyo City Pop & Lo-Fi" to { searchOnline("Kenshi Yonezu", 10) },
+                "Global Mainstream" to { searchSaavn("The Weeknd", 8) },
+                "Electronic" to { getAudiusTrending("Electronic", 10) }
+            )
+            "KR" -> listOf(
+                "K-Pop Charts" to {
+                    (searchOnline("NewJeans", 6) + searchOnline("IU", 6)).distinctBy { it["path"] }
+                },
+                "K-R&B & Chill" to { searchOnline("BTS", 10) },
+                "Global Mainstream" to { searchSaavn("Taylor Swift", 8) },
+                "Electronic" to { getAudiusTrending("Electronic", 10) }
+            )
+            "ID" -> listOf(
+                "Indonesia Top Hits" to {
+                    (searchOnline("Tulus", 6) + searchOnline("Mahalini", 6)).distinctBy { it["path"] }
+                },
+                "Global Mainstream" to { searchSaavn("The Weeknd", 10) },
+                "Chill & Indie" to { getAudiusTrending("Electronic", 10) }
+            )
+            "FR" -> listOf(
+                "French Pop & Electro" to {
+                    (searchOnline("Stromae", 6) + searchOnline("Indila", 6)).distinctBy { it["path"] }
+                },
+                "Global Mainstream" to { searchSaavn("The Weeknd", 10) },
+                "Electronic" to { getAudiusTrending("Electronic", 10) }
+            )
+            else -> listOf(
+                "Global Mainstream Hits" to {
+                    (searchSaavn("The Weeknd", 6) + searchSaavn("Taylor Swift", 6)).distinctBy { it["path"] }
+                },
+                "Trending Pop & R&B" to { searchSaavn("Sabrina Carpenter", 10) },
+                "Desi & World Hits" to { searchSaavn("Arijit Singh", 10) },
+                "Electronic & Indie" to { getAudiusTrending("Electronic", 10) }
+            )
+        }
         val pool = Executors.newFixedThreadPool(4)
         val futures = sections.map { (title, loader) ->
             pool.submit(Callable<Map<String, Any>> {
@@ -286,14 +543,14 @@ class OnlineMusicHelper(private val context: Context) {
         }
     }
 
-    private fun searchOnlineInternal(query: String, limit: Int, params: String?): List<Map<String, Any>> {
+    private fun searchOnlineInternal(query: String, limit: Int, params: String?, hl: String = "en", gl: String = "US"): List<Map<String, Any>> {
         val body = JSONObject().apply {
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
                     put("clientName", webRemix.name)
                     put("clientVersion", webRemix.version)
-                    put("hl", "en")
-                    put("gl", "US")
+                    put("hl", hl)
+                    put("gl", if (gl == "GLOBAL") "US" else gl)
                 })
             })
             put("query", query.trim())
@@ -342,6 +599,27 @@ class OnlineMusicHelper(private val context: Context) {
                 pruneCacheIfNeeded()
                 return target.absolutePath
             }
+            if (fallbackQuery.isNotBlank()) {
+                return resolveViaFailover(fallbackQuery, skipSaavn = true)
+            }
+            return null
+        }
+
+        if (videoId.startsWith("hifi://")) {
+            val hifiId = videoId.removePrefix("hifi://").trim()
+            if (hifiId.isEmpty()) return null
+            val target = File(cacheDir, "hifi_$hifiId.m4a")
+            if (target.exists() && target.length() > 4096) {
+                target.setLastModified(System.currentTimeMillis())
+                return target.absolutePath
+            }
+            if (resolveHiFiTrack(hifiId, target)) {
+                pruneCacheIfNeeded()
+                return target.absolutePath
+            }
+            if (fallbackQuery.isNotBlank()) {
+                return resolveViaFailover(fallbackQuery, skipHiFi = true)
+            }
             return null
         }
 
@@ -359,6 +637,9 @@ class OnlineMusicHelper(private val context: Context) {
                 pruneCacheIfNeeded()
                 return target.absolutePath
             }
+            if (fallbackQuery.isNotBlank()) {
+                return resolveViaFailover(fallbackQuery, skipAudius = true)
+            }
             return null
         }
 
@@ -367,6 +648,13 @@ class OnlineMusicHelper(private val context: Context) {
         val target = File(cacheDir, "$cleanId.m4a")
         if (target.exists() && target.length() > 4096) {
             target.setLastModified(System.currentTimeMillis())
+            return target.absolutePath
+        }
+
+        // Primary for YouTube / YT Music: NewPipeExtractor on-device JS deciphering
+        if (extractYtAudioViaNewPipe(cleanId, target)) {
+            Log.i("Melopii_Nholm", "NewPipe resolved $cleanId -> ${target.length()} bytes")
+            pruneCacheIfNeeded()
             return target.absolutePath
         }
 
@@ -433,18 +721,86 @@ class OnlineMusicHelper(private val context: Context) {
             Log.w("Melopii_Nholm", "Online resolve failed for $cleanId via ${client.name}")
         }
         if (fallbackQuery.isNotBlank()) {
-            val saavn = searchSaavn(fallbackQuery, 1).firstOrNull()
-            val saavnPath = saavn?.get("path") as? String
-            if (!saavnPath.isNullOrBlank()) {
-                return resolveAndCacheAudio(saavnPath, "")
-            }
-            val aud = searchAudius(fallbackQuery, 1).firstOrNull()
-            val audPath = aud?.get("path") as? String
-            if (!audPath.isNullOrBlank()) {
-                return resolveAndCacheAudio(audPath, "")
-            }
+            return resolveViaFailover(fallbackQuery, skipYt = true)
         }
         return null
+    }
+
+    private fun resolveViaFailover(
+        query: String,
+        skipSaavn: Boolean = false,
+        skipYt: Boolean = false,
+        skipHiFi: Boolean = false,
+        skipAudius: Boolean = false
+    ): String? {
+        if (!skipSaavn) {
+            val p = searchSaavn(query, 1).firstOrNull()?.get("path") as? String
+            if (!p.isNullOrBlank()) resolveAndCacheAudio(p, "")?.let { return it }
+        }
+        if (!skipYt) {
+            val p = searchYtViaNewPipe(query, 1).firstOrNull()?.get("path") as? String
+            if (!p.isNullOrBlank()) resolveAndCacheAudio(p, "")?.let { return it }
+        }
+        if (!skipHiFi) {
+            val p = searchHiFi(query, 1).firstOrNull()?.get("path") as? String
+            if (!p.isNullOrBlank()) resolveAndCacheAudio(p, "")?.let { return it }
+        }
+        if (!skipAudius) {
+            val p = searchAudius(query, 1).firstOrNull()?.get("path") as? String
+            if (!p.isNullOrBlank()) resolveAndCacheAudio(p, "")?.let { return it }
+        }
+        return null
+    }
+
+    private fun extractYtAudioViaNewPipe(videoId: String, target: File): Boolean {
+        ensureNewPipeInit()
+        return runCatching {
+            val ext = ServiceList.YouTube.getStreamExtractor("https://music.youtube.com/watch?v=$videoId")
+            ext.fetchPage()
+            val best = ext.audioStreams
+                .filter { it.content.isNotBlank() }
+                .sortedWith(compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
+                    if (it.format == NpMediaFormat.M4A) 1 else 0
+                }.thenByDescending { it.averageBitrate })
+                .firstOrNull() ?: return false
+            val dest = if (best.format == NpMediaFormat.M4A) target else File(target.parentFile, "$videoId.webm")
+            if (downloadSimple(best.content, webRemix.userAgent, dest)) {
+                if (dest != target) dest.copyTo(target, overwrite = true)
+                return target.exists() && target.length() > 4096
+            }
+            false
+        }.onFailure {
+            Log.w("Melopii_Nholm", "NewPipe stream failed for $videoId: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    private fun resolveHiFiTrack(trackId: String, target: File): Boolean {
+        ensureMonochromeInstances()
+        for (base in cachedHiFiStream.take(5)) {
+            for (q in listOf("HIGH", "LOSSLESS")) {
+                val json = httpGet("$base/track/?id=$trackId&quality=$q", mapOf("User-Agent" to webRemix.userAgent), connectTimeoutMs = 2500)
+                    ?: continue
+                val root = runCatching { JSONObject(json) }.getOrNull() ?: continue
+                var streamUrl = root.optString("OriginalTrackUrl").takeIf { it.startsWith("http") }
+                    ?: root.optJSONObject("data")?.optString("OriginalTrackUrl")?.takeIf { it.startsWith("http") }
+                if (streamUrl.isNullOrBlank()) {
+                    val manifestB64 = root.optJSONObject("data")?.optString("manifest")
+                        ?: root.optString("manifest")
+                    if (manifestB64.isNotBlank()) {
+                        val decoded = runCatching {
+                            String(android.util.Base64.decode(manifestB64, android.util.Base64.DEFAULT))
+                        }.getOrNull()
+                        val mJson = decoded?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        streamUrl = mJson?.optJSONArray("urls")?.optString(0)?.takeIf { it.startsWith("http") }
+                    }
+                }
+                if (!streamUrl.isNullOrBlank() && downloadSimple(streamUrl, webRemix.userAgent, target)) {
+                    Log.i("Melopii_Nholm", "HiFi resolved $trackId via $base ($q) -> ${target.length()} bytes")
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun downloadSimple(urlStr: String, ua: String, dest: File): Boolean {
@@ -508,20 +864,57 @@ class OnlineMusicHelper(private val context: Context) {
     }
 
     fun downloadOnlineTrack(videoId: String, title: String, artist: String): String? {
-        val cached = resolveAndCacheAudio(videoId) ?: return null
+        val fbQuery = "$title $artist".trim()
+        val cached = resolveAndCacheAudio(videoId, fbQuery) ?: return null
         val src = File(cached)
-        if (!src.exists()) return null
-        val musicDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            "Melopii"
-        ).apply { if (!exists()) mkdirs() }
-        val safeName = "$artist - $title"
+        if (!src.exists() || src.length() <= 4096) return null
+        val ext = src.extension.lowercase().ifBlank { "m4a" }
+        val mime = when (ext) {
+            "mp3" -> "audio/mpeg"
+            "webm" -> "audio/webm"
+            "flac" -> "audio/flac"
+            else -> "audio/mp4"
+        }
+        val safeTitle = title.ifBlank { "Melopii Track" }
+        val safeArtist = artist.ifBlank { "Unknown Artist" }
+        val safeName = "$safeArtist - $safeTitle"
             .replace(Regex("""[\\/:*?"<>|]+"""), "_")
             .trim()
-            .ifEmpty { videoId }
-        val dest = File(musicDir, "$safeName.m4a")
+            .ifEmpty { videoId.replace(Regex("""[^a-zA-Z0-9_-]"""), "_") }
+        val fileName = "$safeName.$ext"
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            return runCatching {
+                val resolver = context.contentResolver
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Audio.Media.MIME_TYPE, mime)
+                    put(android.provider.MediaStore.Audio.Media.TITLE, safeTitle)
+                    put(android.provider.MediaStore.Audio.Media.ARTIST, safeArtist)
+                    put(android.provider.MediaStore.Audio.Media.ALBUM, "Melopii Downloads")
+                    put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/menopii-pii")
+                    put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return@runCatching null
+                resolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { inp -> inp.copyTo(out) }
+                    out.flush()
+                }
+                values.clear()
+                values.put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                "${Environment.DIRECTORY_MUSIC}/menopii-pii/$fileName"
+            }.getOrNull()
+        }
+
+        val musicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+            "menopii-pii"
+        ).apply { if (!exists()) mkdirs() }
+        val dest = File(musicDir, fileName)
         src.copyTo(dest, overwrite = true)
-        MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("audio/mp4"), null)
+        MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
         return dest.absolutePath
     }
 
@@ -847,10 +1240,10 @@ class OnlineMusicHelper(private val context: Context) {
         }
     }
 
-    private fun httpGet(urlStr: String, headers: Map<String, String>): String? {
+    private fun httpGet(urlStr: String, headers: Map<String, String>, connectTimeoutMs: Int = 10000): String? {
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
+                connectTimeout = connectTimeoutMs
                 readTimeout = 15000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }

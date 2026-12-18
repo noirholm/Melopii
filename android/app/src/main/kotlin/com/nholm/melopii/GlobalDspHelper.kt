@@ -13,6 +13,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import android.os.Build
+import android.util.Log
 
 class GlobalDspHelper {
     companion object {
@@ -58,10 +59,12 @@ class GlobalDspHelper {
                         0,
                         true
                     ).build()
-                    dp = DynamicsProcessing(0, 0, cfg).apply { this.enabled = true }
+                    dp = DynamicsProcessing(100, 0, cfg).apply { this.enabled = true }
+                    Log.i("Melopii_Nholm", "Global DynamicsProcessing attached on session 0")
                 }
                 dp?.let { proc ->
                     proc.enabled = true
+                    proc.setInputGainAllChannelsTo((loudnessMb / 250.0f).coerceIn(0f, 6.0f))
                     val eqStage = DynamicsProcessing.Eq(true, true, 10)
                     for (i in 0 until 10) {
                         val db = bandsDb.getOrElse(i) { 0.0 }.toFloat().coerceIn(-15f, 15f)
@@ -74,7 +77,8 @@ class GlobalDspHelper {
                     proc.setLimiterAllChannelsTo(lim)
                     usedDp = true
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("Melopii_Nholm", "DynamicsProcessing fallback to legacy Equalizer: ${e.message}")
                 try { dp?.release() } catch (_: Exception) {}
                 dp = null
             }
@@ -82,7 +86,7 @@ class GlobalDspHelper {
 
         if (!usedDp) {
             try {
-                if (eq == null) eq = Equalizer(0, 0)
+                if (eq == null) eq = Equalizer(100, 0)
                 eq?.apply {
                     this.enabled = true
                     val numBands = numberOfBands.toInt()
@@ -98,7 +102,7 @@ class GlobalDspHelper {
             } catch (_: Exception) {}
 
             try {
-                if (bassBoost == null) bassBoost = BassBoost(0, 0)
+                if (bassBoost == null) bassBoost = BassBoost(100, 0)
                 bassBoost?.apply {
                     this.enabled = bassStrength > 0
                     if (strengthSupported) setStrength(bassStrength.coerceIn(0, 1000).toShort())
@@ -115,7 +119,7 @@ class GlobalDspHelper {
         }
 
         try {
-            if (virtualizer == null) virtualizer = Virtualizer(0, 0)
+            if (virtualizer == null) virtualizer = Virtualizer(100, 0)
             virtualizer?.apply {
                 this.enabled = virtualizerStrength > 0
                 if (strengthSupported) setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
@@ -124,7 +128,7 @@ class GlobalDspHelper {
 
         try {
             if (reverbPreset > 0) {
-                if (reverb == null) reverb = PresetReverb(0, 0)
+                if (reverb == null) reverb = PresetReverb(100, 0)
                 reverb?.apply {
                     this.enabled = true
                     preset = reverbPreset.coerceIn(0, 6).toShort()
@@ -149,19 +153,44 @@ class GlobalDspHelper {
         var outputLabel = "Device Speaker"
         var deviceId = "out_device_speaker"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val preferred = devices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE
-            } ?: devices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            } ?: devices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            val inCall = am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            val speakerOn = am.isSpeakerphoneOn
+            val allDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            val routedDevices = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching {
+                    am.getAudioDevicesForAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                }.getOrNull()?.takeIf { it.isNotEmpty() } ?: allDevices
+            } else {
+                allDevices
             }
+
+            fun pickByPriority(list: List<AudioDeviceInfo>): AudioDeviceInfo? {
+                return list.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                        it.type == AudioDeviceInfo.TYPE_LINE_ANALOG
+                } ?: list.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                        it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                } ?: if (inCall && !speakerOn) {
+                    list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                        ?: list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                } else {
+                    list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                }
+            }
+
+            val preferred = pickByPriority(routedDevices) ?: pickByPriority(allDevices)
 
             if (preferred != null) {
                 val pname = preferred.productName?.toString()?.trim().orEmpty()

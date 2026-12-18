@@ -2,19 +2,33 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
+enum MelopiiThemeStyle { piiPii, noir, materialYou, hollowLight }
+
 class SwTheme {
+  static MelopiiThemeStyle activeStyle = MelopiiThemeStyle.piiPii;
+  static bool get isLight => activeStyle == MelopiiThemeStyle.hollowLight;
+
   static const canvas = Color(0xFF101013);
+  static const canvasLight = Color(0xFFF4F5FA);
+  static const canvasNoir = Color(0xFF050507);
   static const surfaceLowest = Color(0xFF0E0E11);
   static const surfaceGlass = Color(0x0EFFFFFF);
+  static const surfaceGlassLight = Color(0xB8FFFFFF);
   static const surfaceGlassHigh = Color(0x18FFFFFF);
   static const textPrimary = Color(0xFFF2F2F7);
   static const textSecondary = Color(0xFF9A9AA3);
   static const textMuted = Color(0xFF63636B);
   static const defaultPrimary = Color(0xFFC5C0FF);
   static const defaultSecondary = Color(0xFF8CD1E6);
+
+  static Color adaptiveText(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.light ? const Color(0xFF161622) : textPrimary;
+
+  static Color adaptiveSubText(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.light ? const Color(0xFF56566A) : textSecondary;
 }
 
-/// Lightweight borderless glass surface (no expensive BackdropFilter per card)
+/// Lightweight borderless glass surface (adapts to Pii-Pii, Noir, Material You, and Hollow Light)
 class GlassSurface extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -31,10 +45,18 @@ class GlassSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final defaultTint = isLight
+        ? SwTheme.surfaceGlassLight
+        : (SwTheme.activeStyle == MelopiiThemeStyle.noir
+            ? const Color(0x0CFFFFFF)
+            : (SwTheme.activeStyle == MelopiiThemeStyle.materialYou
+                ? const Color(0x18242836)
+                : SwTheme.surfaceGlass));
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: tint ?? SwTheme.surfaceGlass,
+        color: tint ?? defaultTint,
         borderRadius: BorderRadius.circular(radius),
       ),
       child: child,
@@ -112,9 +134,8 @@ class _SubtleSpringTapState extends State<SubtleSpringTap>
   }
 
   void _to(double target) {
-    // Smooth cute spring with subtle jelly bounce
     final sim = SpringSimulation(
-      const SpringDescription(mass: 1.0, stiffness: 460.0, damping: 30.0),
+      const SpringDescription(mass: 1.0, stiffness: 520.0, damping: 28.0),
       _ctrl.value,
       target,
       0.0,
@@ -134,7 +155,14 @@ class _SubtleSpringTapState extends State<SubtleSpringTap>
       onTapCancel: () => _to(1.0),
       child: AnimatedBuilder(
         animation: _ctrl,
-        builder: (_, child) => Transform.scale(scale: _ctrl.value, child: child),
+        builder: (_, child) {
+          final v = _ctrl.value;
+          final pressT = ((1.0 - v) / (1.0 - widget.scaleDown).clamp(0.01, 1.0)).clamp(0.0, 1.0);
+          return Opacity(
+            opacity: 1.0 - pressT * 0.22,
+            child: Transform.scale(scale: v, child: child),
+          );
+        },
         child: widget.child,
       ),
     );
@@ -208,4 +236,30 @@ class _JellySpringTapState extends State<JellySpringTap>
       ),
     );
   }
+}
+
+/// iOS-style frosted spring dialog (smooth scale + fade + blur, no Material snap).
+Future<T?> showIosSpringDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: 'Dismiss',
+    barrierColor: Colors.black.withValues(alpha: 0.45),
+    transitionDuration: const Duration(milliseconds: 280),
+    pageBuilder: (ctx, _, __) => builder(ctx),
+    transitionBuilder: (_, anim, __, child) {
+      final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutBack, reverseCurve: Curves.easeInCubic);
+      return FadeTransition(
+        opacity: CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.90, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
 }

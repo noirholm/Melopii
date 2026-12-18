@@ -1,7 +1,17 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../engine/player_state.dart';
 import '../theme/melopii_theme.dart';
+
+enum LyricsStyle { classic, karaokeGlow, typewriterPill, minimalCenter, neonWave }
+
+class LyricsPrefs {
+  static LyricsStyle style = LyricsStyle.classic;
+  static double fontScale = 1.0;
+  static bool autoScroll = true;
+  static bool glowActive = true;
+}
 
 class _LyricLine {
   final int ms;
@@ -14,6 +24,7 @@ class LyricsSheet extends StatefulWidget {
   final PlayerTelemetry telemetry;
   final ValueChanged<int> onSeek;
   final bool inline;
+  final bool hideHeader;
   final VoidCallback? onCloseInline;
 
   const LyricsSheet({
@@ -22,14 +33,15 @@ class LyricsSheet extends StatefulWidget {
     required this.telemetry,
     required this.onSeek,
     this.inline = false,
+    this.hideHeader = false,
     this.onCloseInline,
   });
 
   @override
-  State<LyricsSheet> createState() => _LyricsSheetState();
+  State<LyricsSheet> createState() => LyricsSheetState();
 }
 
-class _LyricsSheetState extends State<LyricsSheet> {
+class LyricsSheetState extends State<LyricsSheet> {
   static const _channel = MethodChannel('com.nholm.melopii/system');
   final _scrollCtrl = ScrollController();
 
@@ -79,6 +91,10 @@ class _LyricsSheetState extends State<LyricsSheet> {
     }
   }
 
+  void fetchOnline() => _fetchOnline();
+  void pickFileLyrics() => _pickFileLyrics();
+  void openEditDialog() => _importCustomDialog();
+
   Future<void> _fetchOnline() async {
     if (_fetchingOnline) return;
     setState(() => _fetchingOnline = true);
@@ -116,33 +132,87 @@ class _LyricsSheetState extends State<LyricsSheet> {
 
   void _importCustomDialog() {
     final ctrl = TextEditingController(text: _raw ?? '');
-    showDialog(
+    final cs = Theme.of(context).colorScheme;
+    showIosSpringDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A22),
-        title: const Text('Import / Edit Lyrics (.lrc or text)'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 8,
-          decoration: const InputDecoration(hintText: '[00:12.30] Paste LRC or plain lyrics...'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () async {
-              final text = ctrl.text.trim();
-              if (text.isNotEmpty) {
-                _applyRaw(text);
-                final path = widget.track['path'] as String?;
-                if (path != null) {
-                  await _channel.invokeMethod('saveLyricsLrc', {'path': path, 'lyrics': text});
-                }
-              }
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Save'),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(28),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: Container(
+              padding: const EdgeInsets.all(22),
+              color: const Color(0xD8151520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.lyrics_rounded, size: 30, color: cs.primary, shadows: [Shadow(color: cs.primary.withValues(alpha: 0.4), blurRadius: 12)]),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Lyrics Editor',
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: ctrl,
+                    maxLines: 8,
+                    decoration: InputDecoration(
+                      hintText: '[00:12.30] Paste LRC or plain lyrics...',
+                      hintStyle: const TextStyle(fontSize: 13.5, color: SwTheme.textMuted),
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.07),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      SubtleSpringTap(
+                        onTap: () => Navigator.pop(ctx),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          child: const Text('Cancel', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: SwTheme.textSecondary)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SubtleSpringTap(
+                        onTap: () async {
+                          final text = ctrl.text.trim();
+                          if (text.isNotEmpty) {
+                            _applyRaw(text);
+                            final path = widget.track['path'] as String?;
+                            if (path != null) {
+                              await _channel.invokeMethod('saveLyricsLrc', {'path': path, 'lyrics': text});
+                            }
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: const Text('Save Lyrics', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Colors.black)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -176,7 +246,7 @@ class _LyricsSheetState extends State<LyricsSheet> {
     if (idx != _lastActiveIdx && idx >= 0) {
       _lastActiveIdx = idx;
       setState(() {});
-      if (_scrollCtrl.hasClients) {
+      if (LyricsPrefs.autoScroll && _scrollCtrl.hasClients) {
         // Keep highlighted lyric centered inside the viewport (accounting for top/bottom padding = _viewportH / 2)
         final target = (idx * _itemExtent).clamp(0.0, _scrollCtrl.position.maxScrollExtent);
         _scrollCtrl.animateTo(
@@ -196,7 +266,8 @@ class _LyricsSheetState extends State<LyricsSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          // Top Menu moved cleanly up
+          // Top Menu (hidden when morphing player handles top-nav & seekbar-nav)
+          if (!widget.hideHeader)
           Row(
             children: [
               Expanded(
@@ -243,7 +314,7 @@ class _LyricsSheetState extends State<LyricsSheet> {
                 ),
             ],
           ),
-          const SizedBox(height: 4),
+          if (!widget.hideHeader) const SizedBox(height: 4),
           Expanded(
             child: _loading
                 ? Center(child: CircularProgressIndicator(color: cs.primary))
@@ -268,30 +339,47 @@ class _LyricsSheetState extends State<LyricsSheet> {
                             itemCount: _synced.length,
                             itemBuilder: (_, i) {
                               final active = i == _lastActiveIdx;
+                              final st = LyricsPrefs.style;
+                              final fs = LyricsPrefs.fontScale;
+                              final baseColor = Theme.of(context).brightness == Brightness.light
+                                  ? const Color(0xFF161622)
+                                  : Colors.white;
+                              final textWidget = AnimatedDefaultTextStyle(
+                                duration: const Duration(milliseconds: 240),
+                                curve: Curves.easeOutCubic,
+                                textAlign: st == LyricsStyle.classic ? TextAlign.left : TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: (active ? 23.0 : 16.5) * fs,
+                                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                  letterSpacing: active ? -0.35 : -0.1,
+                                  color: active
+                                      ? (st == LyricsStyle.neonWave ? cs.secondary : cs.primary)
+                                      : baseColor.withValues(alpha: st == LyricsStyle.minimalCenter ? 0.28 : 0.42),
+                                  height: 1.25,
+                                  shadows: (active && (LyricsPrefs.glowActive || st == LyricsStyle.karaokeGlow || st == LyricsStyle.neonWave))
+                                      ? [Shadow(color: cs.primary.withValues(alpha: st == LyricsStyle.karaokeGlow ? 0.72 : 0.45), blurRadius: st == LyricsStyle.karaokeGlow ? 20 : 14)]
+                                      : null,
+                                ),
+                                child: Text(
+                                  _synced[i].text,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: st == LyricsStyle.classic ? TextAlign.left : TextAlign.center,
+                                ),
+                              );
                               return GestureDetector(
                                 onTap: () => widget.onSeek(_synced[i].ms),
                                 child: Center(
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: const Duration(milliseconds: 260),
-                                    curve: Curves.easeOutCubic,
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: active ? 20.0 : 15.5,
-                                      fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                                      letterSpacing: active ? -0.3 : -0.1,
-                                      color: active ? cs.primary : Colors.white.withValues(alpha: 0.42),
-                                      height: 1.25,
-                                      shadows: active
-                                          ? [Shadow(color: cs.primary.withValues(alpha: 0.45), blurRadius: 14)]
-                                          : null,
-                                    ),
-                                    child: Text(
-                                      _synced[i].text,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                    ),
-                                  ),
+                                  child: st == LyricsStyle.typewriterPill && active
+                                      ? Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                          decoration: BoxDecoration(
+                                            color: cs.primary.withValues(alpha: 0.16),
+                                            borderRadius: BorderRadius.circular(18),
+                                          ),
+                                          child: textWidget,
+                                        )
+                                      : textWidget,
                                 ),
                               );
                             },

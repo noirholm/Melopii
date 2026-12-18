@@ -2,7 +2,9 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../data/languages_regions.dart';
 import '../engine/art_cache.dart';
+import '../engine/melopii_ai.dart';
 import '../engine/player_state.dart';
 import '../theme/melopii_theme.dart';
 import '../widgets/sw_menu.dart';
@@ -15,6 +17,10 @@ enum LibraryViewStyle {
 
 class LibraryTab extends StatefulWidget {
   final List<Map<String, dynamic>> tracks;
+  final List<Map<String, dynamic>> trashTracks;
+  final ValueChanged<Map<String, dynamic>>? onRestoreTrash;
+  final ValueChanged<Map<String, dynamic>>? onDeleteForever;
+  final VoidCallback? onEmptyTrash;
   final List<Map<String, dynamic>> queue;
   final List<Map<String, dynamic>> playlists;
   final Map<String, int> ratings;
@@ -22,6 +28,10 @@ class LibraryTab extends StatefulWidget {
   final PlayerTelemetry? telemetry;
   final bool discMode;
   final LibraryViewStyle viewStyle;
+  final String regionCode;
+  final String languageCode;
+  final VoidCallback? onOpenAi;
+  final Future<void> Function(AiAgentResult res)? onExecuteAiAction;
   final VoidCallback onRescan;
   final ValueChanged<LibraryViewStyle>? onViewStyleChanged;
   final void Function(List<Map<String, dynamic>> queue, int index) onPlayQueue;
@@ -37,6 +47,10 @@ class LibraryTab extends StatefulWidget {
   const LibraryTab({
     super.key,
     required this.tracks,
+    this.trashTracks = const [],
+    this.onRestoreTrash,
+    this.onDeleteForever,
+    this.onEmptyTrash,
     required this.queue,
     this.playlists = const [],
     this.ratings = const {},
@@ -44,6 +58,10 @@ class LibraryTab extends StatefulWidget {
     this.telemetry,
     this.discMode = false,
     this.viewStyle = LibraryViewStyle.listArt,
+    this.regionCode = 'GLOBAL',
+    this.languageCode = 'en',
+    this.onOpenAi,
+    this.onExecuteAiAction,
     required this.onRescan,
     this.onViewStyleChanged,
     required this.onPlayQueue,
@@ -61,7 +79,7 @@ class LibraryTab extends StatefulWidget {
   State<LibraryTab> createState() => LibraryTabState();
 }
 
-class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMixin {
+class LibraryTabState extends State<LibraryTab> with TickerProviderStateMixin {
   // -1: Main Library list, 0: All Songs, 1: Playlists, 2: Albums, 3: Artists, 4: Folders, 5: Top Rated, 6: Queue, 7: Genres, 8: Folders Hierarchy
   int _subTab = -1;
   String _query = '';
@@ -81,8 +99,11 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   List<Map<String, dynamic>> _onlineFeed = const [];
   bool _onlineLoading = false;
   bool _onlineFeedLoading = false;
+  bool _loadingMoreOnlineFeed = false;
+  int _onlineFeedPage = 0;
   bool _spotifyImporting = false;
   final Set<String> _downloadingIds = {};
+  final ScrollController _onlineFeedScrollCtrl = ScrollController();
 
   GlobalKey _keyForTrack(String path) => _trackItemKeys.putIfAbsent(path, () => GlobalKey());
 
@@ -103,8 +124,28 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   }
 
   late final AnimationController _searchAnim;
+  late final AnimationController _aiPanelAnim;
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
+  final _aiCtrl = TextEditingController();
+  final _aiFocus = FocusNode();
+  bool _aiOpen = false;
+  bool _aiThinking = false;
+  bool _aiHasText = false;
+  final List<({bool isUser, String text, String? engine})> _aiMessages = [
+    (
+      isUser: false,
+      text: 'Pii-pii! ♪ Ask me to shuffle, build a mood mix, find a song, or tune EQ~',
+      engine: 'Melo-Pii Quick DJ',
+    ),
+  ];
+  final ScrollController _rootScrollCtrl = ScrollController();
+  final ScrollController _groupScrollCtrl = ScrollController();
+  final ScrollController _trackScrollCtrl = ScrollController();
+  final Map<int, GlobalKey> _rootCatKeys = {};
+  final Map<String, GlobalKey> _groupItemKeys = {};
+  double _savedRootOffset = 0.0;
+  double _savedGroupOffset = 0.0;
 
   List<Map<String, dynamic>> _cachedFiltered = const [];
   String _cacheKey = '';
@@ -113,6 +154,17 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   void initState() {
     super.initState();
     _searchAnim = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+    _aiPanelAnim = AnimationController(vsync: this, duration: const Duration(milliseconds: 280));
+    _aiCtrl.addListener(() {
+      final has = _aiCtrl.text.trim().isNotEmpty;
+      if (has != _aiHasText && mounted) setState(() => _aiHasText = has);
+    });
+    _onlineFeedScrollCtrl.addListener(() {
+      if (_onlineFeedScrollCtrl.hasClients &&
+          _onlineFeedScrollCtrl.position.pixels >= _onlineFeedScrollCtrl.position.maxScrollExtent - 340) {
+        _loadMoreOnlineFeed();
+      }
+    });
     _rebuildCacheIfNeeded();
   }
 
@@ -123,15 +175,47 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       _cacheKey = '';
       _rebuildCacheIfNeeded();
     }
+    if (oldWidget.regionCode != widget.regionCode) {
+      _onlineFeed = [];
+      if (_subTab == 9) _loadOnlineHomeFeed();
+    }
   }
 
   @override
   void dispose() {
     _searchAnim.dispose();
+    _aiPanelAnim.dispose();
     _searchCtrl.dispose();
     _searchFocus.dispose();
+    _aiCtrl.dispose();
+    _aiFocus.dispose();
     _onlineSearchCtrl.dispose();
+    _onlineFeedScrollCtrl.dispose();
+    _rootScrollCtrl.dispose();
+    _groupScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _ensureVisiblePostFrame(GlobalKey? key, {ScrollController? ctrl, double savedOffset = 0.0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (ctrl != null && ctrl.hasClients && savedOffset > 0) {
+        final target = savedOffset.clamp(0.0, ctrl.position.maxScrollExtent);
+        ctrl.jumpTo(target);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final ctx = key?.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            alignment: 0.35,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      });
+    });
   }
 
   void openFolder(String folderPath) {
@@ -142,6 +226,29 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       _activeGroupName = folderPath;
       _rebuildCacheIfNeeded();
     });
+  }
+
+  void resetToRoot() {
+    if (!mounted) return;
+    HapticFeedback.selectionClick();
+    if (_searchAnim.value > 0.1 || _query.isNotEmpty) {
+      _searchFocus.unfocus();
+      _searchCtrl.clear();
+      _onlineSearchCtrl.clear();
+      _searchAnim.reverse();
+    }
+    setState(() {
+      _selectionMode = false;
+      _selectedPaths.clear();
+      _query = '';
+      _onlineResults = [];
+      _activeGroupName = null;
+      _subTab = -1;
+      _rebuildCacheIfNeeded();
+    });
+    if (_rootScrollCtrl.hasClients) {
+      _rootScrollCtrl.animateTo(0, duration: const Duration(milliseconds: 260), curve: Curves.easeOutCubic);
+    }
   }
 
   bool handleBack() {
@@ -157,18 +264,22 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       return true;
     }
     if (_activeGroupName != null) {
+      final prevGroup = _activeGroupName;
       setState(() {
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
+      _ensureVisiblePostFrame(prevGroup != null ? _groupItemKeys[prevGroup] : null, ctrl: _groupScrollCtrl, savedOffset: _savedGroupOffset);
       return true;
     }
     if (_subTab != -1) {
+      final prevTab = _subTab;
       setState(() {
         _subTab = -1;
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
+      _ensureVisiblePostFrame(_rootCatKeys[prevTab], ctrl: _rootScrollCtrl, savedOffset: _savedRootOffset);
       return true;
     }
     return false;
@@ -233,6 +344,22 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
         _rebuildCacheIfNeeded();
       });
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollActiveTrackIntoView());
+  }
+
+  void _scrollActiveTrackIntoView() {
+    if (!mounted || !_trackScrollCtrl.hasClients) return;
+    final cur = widget.currentPath;
+    if (cur == null || cur.isEmpty) return;
+    final idx = _cachedFiltered.indexWhere((t) => t['path'] == cur);
+    if (idx < 0) return;
+    final isGrid = _effectiveViewStyle == LibraryViewStyle.grid;
+    final approxOffset = isGrid ? (idx ~/ 2) * 212.0 : idx * 66.0 - 120.0;
+    final max = _trackScrollCtrl.position.maxScrollExtent;
+    final target = approxOffset.clamp(0.0, max);
+    if ((_trackScrollCtrl.offset - target).abs() > 80.0) {
+      _trackScrollCtrl.jumpTo(target);
+    }
   }
 
   void _rebuildCacheIfNeeded() {
@@ -245,6 +372,14 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       base = List<Map<String, dynamic>>.from(widget.queue);
     } else if (_subTab == 5) {
       base = widget.tracks.where((t) => (widget.ratings[t['path']] ?? 0) > 0).toList();
+    } else if (_subTab == 11) {
+      final savedPlaylistPaths = widget.playlists.expand((p) => (p['paths'] as List<dynamic>? ?? []).map((e) => e.toString())).toSet();
+      base = widget.tracks.where((t) => (widget.ratings[t['path']] ?? 0) >= 4 || savedPlaylistPaths.contains(t['path'])).toList();
+    } else if (_subTab == 12) {
+      base = widget.tracks.where((t) {
+        final p = (t['path'] as String? ?? '').toLowerCase();
+        return p.contains('melopii') || p.contains('menopii') || p.contains('/download');
+      }).toList();
     } else if ((_subTab == 2 || _subTab == 3 || _subTab == 4 || _subTab == 7 || _subTab == 8) && _activeGroupName != null) {
       final groupKey = switch (_subTab) {
         2 => 'album',
@@ -284,6 +419,11 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
 
   void _openSearch() {
     HapticFeedback.selectionClick();
+    if (_aiOpen) {
+      _aiOpen = false;
+      _aiFocus.unfocus();
+      _aiPanelAnim.reverse();
+    }
     _searchAnim.forward();
     Future.delayed(const Duration(milliseconds: 140), () {
       if (mounted) _searchFocus.requestFocus();
@@ -303,6 +443,223 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     });
   }
 
+  void _toggleAiPanel() {
+    HapticFeedback.selectionClick();
+    if (!_aiOpen && _searchAnim.value > 0.1) {
+      _closeSearch();
+    }
+    setState(() => _aiOpen = !_aiOpen);
+    if (_aiOpen) {
+      _aiPanelAnim.forward();
+    } else {
+      _aiFocus.unfocus();
+      _aiPanelAnim.reverse();
+    }
+  }
+
+  Future<void> _sendQuickAi(String text) async {
+    final q = text.trim();
+    if (q.isEmpty || _aiThinking) return;
+    HapticFeedback.selectionClick();
+    _aiCtrl.clear();
+    setState(() {
+      _aiMessages.add((isUser: true, text: q, engine: null));
+      _aiThinking = true;
+    });
+    final res = await MelopiiAiEngine.instance.processPrompt(
+      prompt: q,
+      library: widget.tracks,
+      regionCode: widget.regionCode,
+      languageCode: widget.languageCode,
+    );
+    await widget.onExecuteAiAction?.call(res);
+    if (mounted) {
+      setState(() {
+        _aiMessages.add((isUser: false, text: res.reply, engine: res.engineUsed));
+        _aiThinking = false;
+      });
+    }
+  }
+
+  Widget _buildFloatingAiPanel(ColorScheme cs) {
+    const quickTasks = [
+      ('Shuffle all', 'shuffle my library'),
+      ('Chill mix', 'chill mix'),
+      ('Workout mix', 'workout mix'),
+      ('Library stats', 'how many songs do I have'),
+      ('Bass Boost', 'bass boost eq'),
+    ];
+    final recent = _aiMessages.length > 6
+        ? _aiMessages.sublist(_aiMessages.length - 6)
+        : _aiMessages;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xD91A1628),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.34),
+            blurRadius: 22,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.pets_rounded, size: 17, color: cs.primary),
+              const SizedBox(width: 7),
+              const Text(
+                'Melo-Pii Quick DJ',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+              ),
+              const Spacer(),
+              if (widget.onOpenAi != null)
+                SubtleSpringTap(
+                  onTap: () {
+                    _toggleAiPanel();
+                    widget.onOpenAi!();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Icon(Icons.open_in_full_rounded, size: 15, color: cs.primary),
+                  ),
+                ),
+              SubtleSpringTap(
+                onTap: _toggleAiPanel,
+                child: const Padding(
+                  padding: EdgeInsets.all(2),
+                  child: Icon(Icons.close_rounded, size: 18, color: SwTheme.textSecondary),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 28,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: quickTasks.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 6),
+              itemBuilder: (_, i) => SubtleSpringTap(
+                onTap: () => _sendQuickAi(quickTasks[i].$2),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    quickTasks[i].$1,
+                    style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: cs.primary),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 132),
+            child: ListView.builder(
+              shrinkWrap: true,
+              reverse: true,
+              padding: EdgeInsets.zero,
+              itemCount: recent.length + (_aiThinking ? 1 : 0),
+              itemBuilder: (_, idx) {
+                if (_aiThinking && idx == 0) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Pii-pii... thinking ♪',
+                        style: TextStyle(fontSize: 11.5, color: cs.primary.withValues(alpha: 0.85)),
+                      ),
+                    ),
+                  );
+                }
+                final msgIdx = _aiThinking ? idx - 1 : idx;
+                final m = recent[recent.length - 1 - msgIdx];
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Align(
+                    alignment: m.isUser ? Alignment.centerRight : Alignment.centerLeft,
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: m.isUser
+                            ? cs.primary.withValues(alpha: 0.24)
+                            : Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Text(
+                        m.text,
+                        style: const TextStyle(fontSize: 12, height: 1.3),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 2, 6, 2),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _aiCtrl,
+                    focusNode: _aiFocus,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: _sendQuickAi,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: 'Ask library, mood mix, EQ, or chat...',
+                      hintStyle: TextStyle(color: SwTheme.textMuted, fontSize: 12.2),
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 190),
+                  curve: Curves.easeOutCubic,
+                  child: _aiHasText
+                      ? AnimatedOpacity(
+                          duration: const Duration(milliseconds: 170),
+                          opacity: _aiHasText ? 1.0 : 0.0,
+                          child: AnimatedScale(
+                            duration: const Duration(milliseconds: 190),
+                            curve: Curves.easeOutBack,
+                            scale: _aiHasText ? 1.0 : 0.6,
+                            child: SubtleSpringTap(
+                              onTap: () => _sendQuickAi(_aiCtrl.text),
+                              child: Padding(
+                                padding: const EdgeInsets.all(6),
+                                child: Icon(Icons.arrow_upward_rounded, size: 20, color: cs.primary),
+                              ),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _navigateBackUp() {
     HapticFeedback.selectionClick();
     if (_selectionMode) {
@@ -313,16 +670,20 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
       return;
     }
     if (_activeGroupName != null) {
+      final prevGroup = _activeGroupName;
       setState(() {
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
+      _ensureVisiblePostFrame(prevGroup != null ? _groupItemKeys[prevGroup] : null, ctrl: _groupScrollCtrl, savedOffset: _savedGroupOffset);
     } else if (_subTab != -1) {
+      final prevTab = _subTab;
       setState(() {
         _subTab = -1;
         _activeGroupName = null;
         _rebuildCacheIfNeeded();
       });
+      _ensureVisiblePostFrame(_rootCatKeys[prevTab], ctrl: _rootScrollCtrl, savedOffset: _savedRootOffset);
     }
   }
 
@@ -386,6 +747,177 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     if (mix.isNotEmpty) widget.onPlayQueue(mix, 0);
   }
 
+  void _openViewAndSortMenu(ColorScheme cs) {
+    HapticFeedback.selectionClick();
+    showIosSpringDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final inGroupRoot = (_subTab == 2 || _subTab == 3 || _subTab == 4) && _activeGroupName == null;
+          final curView = _effectiveViewStyle;
+
+          void pickView(LibraryViewStyle next) {
+            HapticFeedback.selectionClick();
+            if (inGroupRoot) {
+              setState(() => _groupViewOverride = next);
+            } else {
+              widget.onViewStyleChanged?.call(next);
+            }
+            setDialogState(() {});
+          }
+
+          void pickSort(String key) {
+            HapticFeedback.selectionClick();
+            setState(() {
+              _sortBy = key;
+              _rebuildCacheIfNeeded();
+            });
+            setDialogState(() {});
+          }
+
+          return Dialog(
+            backgroundColor: Colors.transparent,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(28),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+                  color: const Color(0xD9141422),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.tune_rounded, size: 20, color: cs.primary),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'View & Sort',
+                              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                            ),
+                          ),
+                          SubtleSpringTap(
+                            onTap: () => Navigator.pop(ctx),
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.08),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.close_rounded, size: 17, color: SwTheme.textSecondary),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      const Text(
+                        'VIEW STYLE',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: SwTheme.textMuted, letterSpacing: 0.8),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final v in [
+                            (LibraryViewStyle.listArt, 'List + Art', Icons.view_agenda_rounded),
+                            (LibraryViewStyle.listBasic, 'Compact', Icons.view_headline_rounded),
+                            (LibraryViewStyle.grid, 'Grid', Icons.grid_view_rounded),
+                          ]) ...[
+                            Expanded(
+                              child: SubtleSpringTap(
+                                onTap: () => pickView(v.$1),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 200),
+                                  curve: Curves.easeOutCubic,
+                                  padding: const EdgeInsets.symmetric(vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: curView == v.$1
+                                        ? cs.primary.withValues(alpha: 0.24)
+                                        : Colors.white.withValues(alpha: 0.07),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(v.$3, size: 19, color: curView == v.$1 ? cs.primary : SwTheme.textSecondary),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        v.$2,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: curView == v.$1 ? cs.primary : SwTheme.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (v.$1 != LibraryViewStyle.grid) const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'SORT BY',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: SwTheme.textMuted, letterSpacing: 0.8),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final s in [
+                            ('title', 'Title', Icons.sort_by_alpha_rounded),
+                            ('artist', 'Artist', Icons.person_outline_rounded),
+                            ('album', 'Album', Icons.album_outlined),
+                            ('duration', 'Duration', Icons.schedule_rounded),
+                          ])
+                            SubtleSpringTap(
+                              onTap: () => pickSort(s.$1),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOutCubic,
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: _sortBy == s.$1
+                                      ? cs.primary.withValues(alpha: 0.24)
+                                      : Colors.white.withValues(alpha: 0.07),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(s.$3, size: 15, color: _sortBy == s.$1 ? cs.primary : SwTheme.textSecondary),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      s.$2,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: _sortBy == s.$1 ? cs.primary : SwTheme.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     _rebuildCacheIfNeeded();
@@ -402,42 +934,77 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           children: [
             Column(
               children: [
-                // Dynamic Top-Left Poweramp [← Library / Parent] Pill
+                // Dynamic Top-Left Feathered Fluffy Back Button (no borders, all-edge feathered blend)
                 AnimatedSize(
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutQuart,
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
                   child: (_activeGroupName != null || _subTab != -1)
                       ? Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
+                          padding: const EdgeInsets.fromLTRB(10, 6, 18, 0),
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: SubtleSpringTap(
                               onTap: _navigateBackUp,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(18),
-                                  border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.turn_left_rounded, size: 15, color: cs.primary),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      _activeGroupName != null
-                                          ? switch (_subTab) {
-                                              2 => 'Albums',
-                                              3 => 'Artists',
-                                              7 => 'Genres',
-                                              8 => 'Folders Hierarchy',
-                                              _ => 'Folders',
-                                            }
-                                          : 'Library',
-                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              child: ShaderMask(
+                                shaderCallback: (rect) => const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+                                  stops: [0.0, 0.16, 0.84, 1.0],
+                                ).createShader(rect),
+                                blendMode: BlendMode.dstIn,
+                                child: ShaderMask(
+                                  shaderCallback: (rect) => const LinearGradient(
+                                    begin: Alignment.centerLeft,
+                                    end: Alignment.centerRight,
+                                    colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+                                    stops: [0.0, 0.08, 0.76, 1.0],
+                                  ).createShader(rect),
+                                  blendMode: BlendMode.dstIn,
+                                  child: Container(
+                                    padding: const EdgeInsets.fromLTRB(14, 9, 28, 9),
+                                    decoration: BoxDecoration(
+                                      gradient: RadialGradient(
+                                        center: const Alignment(-0.25, 0.0),
+                                        radius: 1.35,
+                                        colors: [
+                                          cs.primary.withValues(alpha: 0.24),
+                                          cs.primary.withValues(alpha: 0.08),
+                                          Colors.transparent,
+                                        ],
+                                      ),
                                     ),
-                                  ],
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.arrow_back_ios_new_rounded,
+                                          size: 20,
+                                          color: cs.primary,
+                                          shadows: [Shadow(color: cs.primary.withValues(alpha: 0.55), blurRadius: 12)],
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          _activeGroupName != null
+                                              ? switch (_subTab) {
+                                                  2 => 'Albums',
+                                                  3 => 'Artists',
+                                                  7 => 'Genres',
+                                                  8 => 'Folders Hierarchy',
+                                                  _ => 'Folders',
+                                                }
+                                              : 'Library',
+                                          style: TextStyle(
+                                            fontSize: 18.5,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: -0.35,
+                                            color: Colors.white,
+                                            shadows: [Shadow(color: cs.primary.withValues(alpha: 0.42), blurRadius: 14)],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -454,25 +1021,47 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                           _activeGroupName != null
                               ? ((_subTab == 4 || _subTab == 8) ? _activeGroupName!.split('/').last : _activeGroupName!)
                               : switch (_subTab) {
-                                  -1 => 'Library',
-                                  0 => 'All Songs',
-                                  1 => 'Playlists',
-                                  2 => 'Albums',
-                                  3 => 'Artists',
-                                  4 => 'Folders',
-                                  5 => 'Top Rated',
-                                  6 => 'Queue',
+                                  -1 => MelopiiL10n.label(widget.languageCode, 'library'),
+                                  0 => MelopiiL10n.label(widget.languageCode, 'all_songs'),
+                                  1 => MelopiiL10n.label(widget.languageCode, 'playlists'),
+                                  2 => MelopiiL10n.label(widget.languageCode, 'albums'),
+                                  3 => MelopiiL10n.label(widget.languageCode, 'artists'),
+                                  4 => MelopiiL10n.label(widget.languageCode, 'folders'),
+                                  5 => MelopiiL10n.label(widget.languageCode, 'top_rated'),
+                                  6 => MelopiiL10n.label(widget.languageCode, 'queue'),
                                   7 => 'Genres',
                                   8 => 'Folders Hierarchy',
-                                  9 => 'Online Music',
-                                  _ => 'Library',
+                                  9 => MelopiiL10n.label(widget.languageCode, 'online_music'),
+                                  10 => MelopiiL10n.label(widget.languageCode, 'recently_deleted'),
+                                  11 => 'Saved',
+                                  12 => 'Downloads',
+                                  _ => MelopiiL10n.label(widget.languageCode, 'library'),
                                 },
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, letterSpacing: -0.5),
+                          style: TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.6,
+                            shadows: [Shadow(color: cs.primary.withValues(alpha: 0.25), blurRadius: 14)],
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
+                  if (widget.onOpenAi != null || widget.onExecuteAiAction != null) ...[
+                    SubtleSpringTap(
+                      onTap: _toggleAiPanel,
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: (_aiOpen ? cs.primary.withValues(alpha: 0.28) : cs.primary.withValues(alpha: 0.16)),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(Icons.pets_rounded, size: 18, color: cs.primary),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   AnimatedBuilder(
                     animation: _searchAnim,
                     builder: (_, child) => Opacity(
@@ -494,76 +1083,20 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  if (widget.onViewStyleChanged != null)
+                  if (_subTab != -1) ...[
+                    const SizedBox(width: 8),
                     SubtleSpringTap(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        final inGroupRoot = (_subTab == 2 || _subTab == 3 || _subTab == 4) && _activeGroupName == null;
-                        final cur = _effectiveViewStyle;
-                        final next = LibraryViewStyle.values[(cur.index + 1) % LibraryViewStyle.values.length];
-                        if (inGroupRoot) {
-                          setState(() => _groupViewOverride = next);
-                        } else {
-                          widget.onViewStyleChanged!(next);
-                        }
-                      },
+                      onTap: () => _openViewAndSortMenu(cs),
                       child: Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.06),
                           borderRadius: BorderRadius.circular(14),
                         ),
-                        child: Icon(
-                          switch (_effectiveViewStyle) {
-                            LibraryViewStyle.listArt => Icons.view_agenda_rounded,
-                            LibraryViewStyle.listBasic => Icons.view_headline_rounded,
-                            LibraryViewStyle.grid => Icons.grid_view_rounded,
-                          },
-                          size: 18,
-                          color: cs.primary,
-                        ),
+                        child: Icon(Icons.tune_rounded, size: 18, color: cs.primary),
                       ),
                     ),
-                  const SizedBox(width: 8),
-                  Builder(
-                    builder: (btnCtx) => SubtleSpringTap(
-                      onTap: () async {
-                        final box = btnCtx.findRenderObject() as RenderBox;
-                        final pos = box.localToGlobal(Offset.zero);
-                        final screen = MediaQuery.of(btnCtx).size;
-                        final chosen = await showSwMenu<String>(
-                          context: btnCtx,
-                          position: RelativeRect.fromLTRB(
-                            pos.dx,
-                            pos.dy + box.size.height + 6,
-                            screen.width - pos.dx - box.size.width,
-                            0,
-                          ),
-                          items: [
-                            SwMenuOption(value: 'title', label: 'Sort by Title', icon: Icons.sort_by_alpha_rounded, selected: _sortBy == 'title'),
-                            SwMenuOption(value: 'artist', label: 'Sort by Artist', icon: Icons.person_outline_rounded, selected: _sortBy == 'artist'),
-                            SwMenuOption(value: 'album', label: 'Sort by Album', icon: Icons.album_outlined, selected: _sortBy == 'album'),
-                            SwMenuOption(value: 'duration', label: 'Sort by Duration', icon: Icons.schedule_rounded, selected: _sortBy == 'duration'),
-                          ],
-                        );
-                        if (chosen != null) {
-                          setState(() {
-                            _sortBy = chosen;
-                            _rebuildCacheIfNeeded();
-                          });
-                        }
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Icon(Icons.sort_rounded, size: 18, color: cs.primary),
-                      ),
-                    ),
-                  ),
+                  ],
                   const SizedBox(width: 8),
                   SubtleSpringTap(
                     onTap: widget.onRescan,
@@ -639,8 +1172,8 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                         },
                         decoration: InputDecoration(
                           hintText: _subTab == 9
-                              ? 'Search mainstream songs, artists...'
-                              : 'Search songs, artists, albums',
+                              ? MelopiiL10n.label(widget.languageCode, 'online_search_hint')
+                              : MelopiiL10n.label(widget.languageCode, 'search_hint'),
                           hintStyle: const TextStyle(color: SwTheme.textMuted, fontSize: 14),
                           border: InputBorder.none,
                         ),
@@ -653,6 +1186,32 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                   ],
                 ),
               ),
+            ),
+
+            // Compact Floating AI Chat Drop Menu (expands smoothly from the AI button)
+            AnimatedBuilder(
+              animation: _aiPanelAnim,
+              builder: (context, child) {
+                final t = Curves.easeOutCubic.transform(_aiPanelAnim.value);
+                if (t <= 0.001) return const SizedBox.shrink();
+                return ClipRect(
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    heightFactor: t,
+                    child: Opacity(
+                      opacity: t,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+                        child: FractionallySizedBox(
+                          widthFactor: 0.35 + 0.65 * t,
+                          child: child,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+              child: _buildFloatingAiPanel(cs),
             ),
 
             // Top row tab pills removed — Library root shows Poweramp-style category list
@@ -713,14 +1272,14 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                   scale: 1.0 + (_pinchScale - 1.0) * 0.18,
                   duration: const Duration(milliseconds: 90),
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 300),
-                    switchInCurve: const Interval(0.32, 1.0, curve: Curves.easeOutCubic),
-                    switchOutCurve: const Interval(0.0, 0.36, curve: Curves.easeInCubic),
+                    duration: const Duration(milliseconds: 340),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
                     transitionBuilder: (child, anim) {
                       return FadeTransition(
                         opacity: anim,
                         child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.96, end: 1.0).animate(anim),
+                          scale: Tween<double>(begin: 0.97, end: 1.0).animate(anim),
                           child: child,
                         ),
                       );
@@ -731,7 +1290,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                           ? _buildRootLibrary(cs)
                           : _subTab == 9
                               ? _buildOnlineSearchView(cs)
-                              : _subTab == 1
+                              : _subTab == 10
+                                  ? _buildRecentlyDeletedView(cs)
+                                  : _subTab == 1
                                   ? _buildPlaylistsAndMixes(cs)
                               : tracks.isEmpty
                                   ? Center(
@@ -809,25 +1370,29 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
 
   Widget _buildRootLibrary(ColorScheme cs) {
     final categories = <(String, IconData, Color, int, String)>[
-      ('All Songs', Icons.music_note_rounded, const Color(0xFF6E85D6), 0, '${widget.tracks.length}'),
-      ('Folders', Icons.folder_rounded, const Color(0xFF5A8DEE), 4, ''),
+      (MelopiiL10n.label(widget.languageCode, 'online_music'), Icons.cloud_queue_rounded, const Color(0xFF38BDF8), 9, 'Stream'),
+      (MelopiiL10n.label(widget.languageCode, 'all_songs'), Icons.music_note_rounded, const Color(0xFF6E85D6), 0, '${widget.tracks.length}'),
+      ('Saved', Icons.bookmark_rounded, const Color(0xFFFF8FAB), 11, ''),
+      ('Downloads', Icons.download_done_rounded, const Color(0xFF34D399), 12, ''),
+      (MelopiiL10n.label(widget.languageCode, 'folders'), Icons.folder_rounded, const Color(0xFF5A8DEE), 4, ''),
       ('Folders Hierarchy', Icons.folder_copy_rounded, const Color(0xFF5C6BC0), 8, ''),
-      ('Albums', Icons.album_rounded, const Color(0xFF7E57C2), 2, ''),
-      ('Artists', Icons.mic_rounded, const Color(0xFF8E7CC3), 3, ''),
+      (MelopiiL10n.label(widget.languageCode, 'albums'), Icons.album_rounded, const Color(0xFF7E57C2), 2, ''),
+      (MelopiiL10n.label(widget.languageCode, 'artists'), Icons.mic_rounded, const Color(0xFF8E7CC3), 3, ''),
       ('Genres', Icons.piano_rounded, const Color(0xFF9C4E8B), 7, ''),
-      ('Playlists', Icons.queue_music_rounded, const Color(0xFFA67C52), 1, '${widget.playlists.length}'),
-      ('Top Rated', Icons.star_rounded, const Color(0xFFD46A8E), 5, ''),
-      ('Queue', Icons.playlist_play_rounded, const Color(0xFF4DB6AC), 6, '${widget.queue.length}'),
-      ('Online Music', Icons.cloud_queue_rounded, const Color(0xFF38BDF8), 9, 'Stream'),
-      ('Import Spotify Playlist', Icons.playlist_add_check_rounded, const Color(0xFF1DB954), -2, 'Import'),
+      (MelopiiL10n.label(widget.languageCode, 'playlists'), Icons.queue_music_rounded, const Color(0xFFA67C52), 1, '${widget.playlists.length}'),
+      (MelopiiL10n.label(widget.languageCode, 'top_rated'), Icons.star_rounded, const Color(0xFFD46A8E), 5, ''),
+      (MelopiiL10n.label(widget.languageCode, 'queue'), Icons.playlist_play_rounded, const Color(0xFF4DB6AC), 6, '${widget.queue.length}'),
+      (MelopiiL10n.label(widget.languageCode, 'recently_deleted'), Icons.delete_outline_rounded, const Color(0xFFFF8A80), 10, widget.trashTracks.isEmpty ? '' : '${widget.trashTracks.length}'),
     ];
 
     return ListView.builder(
+      controller: _rootScrollCtrl,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 175),
       itemCount: categories.length,
       itemBuilder: (context, i) {
         final (label, icon, tint, tabIdx, badge) = categories[i];
         return Padding(
+          key: _rootCatKeys.putIfAbsent(tabIdx, () => GlobalKey()),
           padding: const EdgeInsets.only(bottom: 4),
           child: SubtleSpringTap(
             scaleDown: 0.97,
@@ -837,6 +1402,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                 _openSpotifyImportDialog(cs);
                 return;
               }
+              if (_rootScrollCtrl.hasClients) _savedRootOffset = _rootScrollCtrl.offset;
               setState(() {
                 _subTab = tabIdx;
                 _activeGroupName = null;
@@ -1026,6 +1592,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     final style = _effectiveViewStyle;
     if (style == LibraryViewStyle.grid) {
       return GridView.builder(
+        controller: _trackScrollCtrl,
         cacheExtent: 320,
         addAutomaticKeepAlives: false,
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 180),
@@ -1107,6 +1674,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
 
     final showArt = style == LibraryViewStyle.listArt;
     return ListView.builder(
+      controller: _trackScrollCtrl,
       cacheExtent: 320,
       addAutomaticKeepAlives: false,
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 180),
@@ -1127,6 +1695,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
             borderRadius: BorderRadius.circular(16),
             child: ListTile(
               dense: !showArt,
+              contentPadding: const EdgeInsets.only(left: 14, right: 2),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               leading: showArt
                   ? GestureDetector(
@@ -1186,7 +1755,10 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                   if (widget.onTrackAction != null && !_selectionMode)
                     Builder(
                       builder: (btnCtx) => IconButton(
-                        icon: const Icon(Icons.more_vert_rounded, size: 18, color: SwTheme.textMuted),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.more_vert_rounded, size: 19, color: SwTheme.textMuted),
                         onPressed: () async {
                           final box = btnCtx.findRenderObject() as RenderBox;
                           final pos = box.localToGlobal(Offset.zero);
@@ -1199,12 +1771,13 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                               screen.width - pos.dx - box.size.width,
                               0,
                             ),
-                            items: const [
-                              SwMenuOption(value: 'play_next', label: 'Play Next', icon: Icons.playlist_play_rounded),
-                              SwMenuOption(value: 'add_queue', label: 'Add to Queue', icon: Icons.queue_music_rounded),
-                              SwMenuOption(value: 'add_playlist', label: 'Add to Playlist', icon: Icons.playlist_add_rounded),
-                              SwMenuOption(value: 'lyrics', label: 'Lyrics', icon: Icons.lyrics_outlined),
-                              SwMenuOption(value: 'info', label: 'Track Info', icon: Icons.info_outline_rounded),
+                            items: [
+                              SwMenuOption(value: 'play_next', label: MelopiiL10n.label(widget.languageCode, 'play_next'), icon: Icons.playlist_play_rounded),
+                              SwMenuOption(value: 'add_queue', label: MelopiiL10n.label(widget.languageCode, 'add_queue'), icon: Icons.queue_music_rounded),
+                              SwMenuOption(value: 'add_playlist', label: MelopiiL10n.label(widget.languageCode, 'add_playlist'), icon: Icons.playlist_add_rounded),
+                              SwMenuOption(value: 'lyrics', label: MelopiiL10n.label(widget.languageCode, 'lyrics'), icon: Icons.lyrics_outlined),
+                              SwMenuOption(value: 'info', label: MelopiiL10n.label(widget.languageCode, 'track_info'), icon: Icons.info_outline_rounded),
+                              SwMenuOption(value: 'trash', label: MelopiiL10n.label(widget.languageCode, 'move_to_trash'), icon: Icons.delete_outline_rounded),
                             ],
                           );
                           if (act != null) widget.onTrackAction!(t, act);
@@ -1289,41 +1862,68 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                 ],
               ),
               const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _selBarBtn(Icons.add_rounded, 'Playlist', () {
-                    for (final t in selectedTracks) {
-                      widget.onTrackAction?.call(t, 'add_playlist');
-                      break;
-                    }
-                    setState(() { _selectionMode = false; _selectedPaths.clear(); });
-                  }),
-                  _selBarBtn(Icons.queue_music_rounded, 'Queue', () {
-                    for (final t in selectedTracks) {
-                      widget.onTrackAction?.call(t, 'add_queue');
-                    }
-                    setState(() { _selectionMode = false; _selectedPaths.clear(); });
-                  }),
-                  _selBarBtn(Icons.play_arrow_rounded, 'Play Next', () {
-                    for (final t in selectedTracks.reversed) {
-                      widget.onTrackAction?.call(t, 'play_next');
-                    }
-                    setState(() { _selectionMode = false; _selectedPaths.clear(); });
-                  }),
-                  _selBarBtn(Icons.info_outline_rounded, 'Info/Tags', () {
-                    if (selectedTracks.isNotEmpty) {
-                      widget.onTrackAction?.call(selectedTracks.first, 'info');
-                    }
-                    setState(() { _selectionMode = false; _selectedPaths.clear(); });
-                  }),
-                  _selBarBtn(Icons.image_outlined, 'Album Art', () {
-                    if (selectedTracks.isNotEmpty) {
-                      widget.onTrackAction?.call(selectedTracks.first, 'reload_art');
-                    }
-                    setState(() { _selectionMode = false; _selectedPaths.clear(); });
-                  }),
-                ],
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _selBarBtn(Icons.play_arrow_rounded, 'Play Next', () {
+                      for (final t in selectedTracks.reversed) {
+                        widget.onTrackAction?.call(t, 'play_next');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.queue_music_rounded, 'Queue', () {
+                      for (final t in selectedTracks) {
+                        widget.onTrackAction?.call(t, 'add_queue');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.add_rounded, 'Playlist', () {
+                      for (final t in selectedTracks) {
+                        widget.onTrackAction?.call(t, 'add_playlist');
+                        break;
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.favorite_rounded, 'Like', () {
+                      for (final t in selectedTracks) {
+                        widget.onTrackAction?.call(t, 'toggle_rating');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.edit_rounded, 'Edit Tags', () {
+                      if (selectedTracks.isNotEmpty) {
+                        widget.onTrackAction?.call(selectedTracks.first, 'edit_tags');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.info_outline_rounded, 'Track Info', () {
+                      if (selectedTracks.isNotEmpty) {
+                        widget.onTrackAction?.call(selectedTracks.first, 'info');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.image_outlined, 'Album Art', () {
+                      if (selectedTracks.isNotEmpty) {
+                        widget.onTrackAction?.call(selectedTracks.first, 'reload_art');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                    const SizedBox(width: 14),
+                    _selBarBtn(Icons.delete_outline_rounded, 'Trash', () {
+                      for (final t in selectedTracks) {
+                        widget.onTrackAction?.call(t, 'trash');
+                      }
+                      setState(() { _selectionMode = false; _selectedPaths.clear(); });
+                    }),
+                  ],
+                ),
               ),
             ],
           ),
@@ -1450,6 +2050,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
 
     if (_effectiveViewStyle == LibraryViewStyle.grid) {
       return GridView.builder(
+        controller: _groupScrollCtrl,
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 160),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 2,
@@ -1463,13 +2064,17 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           final group = map[name]!;
           final display = key == 'folder' ? name.split('/').last : name;
           return GestureDetector(
+            key: _groupItemKeys.putIfAbsent(name, () => GlobalKey()),
             onLongPress: () => _showGroupArtPopup(display, group, fbIcon, cs),
             child: SubtleSpringTap(
               scaleDown: 0.96,
-              onTap: () => setState(() {
-                _activeGroupName = name;
-                _rebuildCacheIfNeeded();
-              }),
+              onTap: () {
+                if (_groupScrollCtrl.hasClients) _savedGroupOffset = _groupScrollCtrl.offset;
+                setState(() {
+                  _activeGroupName = name;
+                  _rebuildCacheIfNeeded();
+                });
+              },
               child: Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -1510,6 +2115,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     }
 
     return ListView.builder(
+      controller: _groupScrollCtrl,
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 160),
       itemCount: keys.length,
       itemBuilder: (_, i) {
@@ -1517,6 +2123,7 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
         final group = map[name]!;
         final display = key == 'folder' ? name.split('/').last : name;
         return ListTile(
+          key: _groupItemKeys.putIfAbsent(name, () => GlobalKey()),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           leading: GestureDetector(
             onTap: () => _showGroupArtPopup(display, group, fbIcon, cs),
@@ -1531,10 +2138,13 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
           title: Text(display, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text('${group.length} tracks', style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
           trailing: Icon(Icons.chevron_right_rounded, color: cs.primary),
-          onTap: () => setState(() {
-            _activeGroupName = name;
-            _rebuildCacheIfNeeded();
-          }),
+          onTap: () {
+            if (_groupScrollCtrl.hasClients) _savedGroupOffset = _groupScrollCtrl.offset;
+            setState(() {
+              _activeGroupName = name;
+              _rebuildCacheIfNeeded();
+            });
+          },
           onLongPress: () => _showGroupArtPopup(display, group, fbIcon, cs),
         );
       },
@@ -1699,9 +2309,9 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                           Navigator.pop(ctx);
                           widget.onTrackAction?.call(track, 'goto_artist');
                         }),
-                        _paActionTile(Icons.album_outlined, 'Album', () {
+                        _paActionTile(Icons.delete_outline_rounded, 'Trash', () {
                           Navigator.pop(ctx);
-                          widget.onTrackAction?.call(track, 'goto_album');
+                          widget.onTrackAction?.call(track, 'trash');
                         }),
                       ),
                     ],
@@ -1886,15 +2496,64 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   }
 
   Future<void> _loadOnlineHomeFeed() async {
-    setState(() => _onlineFeedLoading = true);
+    setState(() {
+      _onlineFeedLoading = true;
+      _onlineFeedPage = 0;
+    });
     try {
-      final raw = await _channel.invokeMethod<List<dynamic>>('getOnlineHomeFeed');
-      if (!mounted) return;
-      setState(() {
-        _onlineFeed = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final raw = await _channel.invokeMethod<List<dynamic>>('getOnlineHomeFeed', {
+        'region': widget.regionCode,
+        'hl': widget.languageCode,
       });
+      if (!mounted) return;
+      final sections = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      setState(() => _onlineFeed = sections);
+      final artUrls = sections
+          .expand((s) => (s['tracks'] as List<dynamic>? ?? []))
+          .map((t) => (t as Map)['artUrl'] as String? ?? '')
+          .where((u) => u.isNotEmpty);
+      AlbumArtCache.instance.prefetch(artUrls);
     } catch (_) {} finally {
       if (mounted) setState(() => _onlineFeedLoading = false);
+    }
+  }
+
+  static const List<(String, String)> _extraFeedQueries = [
+    ('Global Top Hits', 'Top Global Hits 2025'),
+    ('Late Night Lo-Fi', 'Lo-Fi Chill Beats'),
+    ('Anime & J-Pop', 'Anime Opening Hits'),
+    ('Gym & Phonk', 'Workout Phonk Hits'),
+    ('R&B & Soul', 'Smooth R&B Hits'),
+    ('Electronic & Dance', 'EDM Dance Hits'),
+    ('Acoustic & Cozy', 'Acoustic Chill Mix'),
+    ('Indie Spotlight', 'Indie Pop Favorites'),
+  ];
+
+  Future<void> _loadMoreOnlineFeed() async {
+    if (_loadingMoreOnlineFeed || _onlineFeedLoading) return;
+    if (_onlineFeedPage >= _extraFeedQueries.length) return;
+    setState(() => _loadingMoreOnlineFeed = true);
+    final (secTitle, query) = _extraFeedQueries[_onlineFeedPage];
+    _onlineFeedPage++;
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('searchOnlineMusic', {
+        'query': query,
+        'limit': 12,
+        'hl': widget.languageCode,
+        'region': widget.regionCode,
+      });
+      if (!mounted) return;
+      final items = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      if (items.isNotEmpty) {
+        setState(() {
+          _onlineFeed = [..._onlineFeed, {'title': secTitle, 'tracks': items}];
+        });
+        AlbumArtCache.instance.prefetch(
+          items.map((t) => t['artUrl'] as String? ?? '').where((u) => u.isNotEmpty),
+        );
+      }
+    } catch (_) {} finally {
+      if (mounted) setState(() => _loadingMoreOnlineFeed = false);
     }
   }
 
@@ -1903,7 +2562,12 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
     if (q.isEmpty) return;
     setState(() => _onlineLoading = true);
     try {
-      final raw = await _channel.invokeMethod<List<dynamic>>('searchOnlineMusic', {'query': q, 'limit': 25});
+      final raw = await _channel.invokeMethod<List<dynamic>>('searchOnlineMusic', {
+        'query': q,
+        'limit': 25,
+        'hl': widget.languageCode,
+        'region': widget.regionCode,
+      });
       if (!mounted) return;
       setState(() {
         _onlineResults = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -1914,222 +2578,181 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   }
 
   Widget _buildOnlineSearchView(ColorScheme cs) {
-    return Column(
-      children: [
-        if (_subTab == 9) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.graphic_eq_rounded, size: 15, color: cs.primary),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Mainstream Stream',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.primary),
-                      ),
-                    ],
-                  ),
-                ),
-                const Spacer(),
-                SubtleSpringTap(
-                  onTap: () => _openSpotifyImportDialog(cs),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1DB954).withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(14),
+    return _buildOnlineSearchViewBody(cs);
+  }
+
+  List<Map<String, dynamic>> _sortedOnlineCopy(List<Map<String, dynamic>> list) {
+    final copy = List<Map<String, dynamic>>.from(list);
+    if (_sortBy == 'title' && copy.length <= 1) return copy;
+    copy.sort((a, b) {
+      return switch (_sortBy) {
+        'artist' => (a['artist'] as String? ?? '').toLowerCase().compareTo((b['artist'] as String? ?? '').toLowerCase()),
+        'album' => (a['album'] as String? ?? '').toLowerCase().compareTo((b['album'] as String? ?? '').toLowerCase()),
+        'duration' => ((b['durationMs'] as num?)?.toInt() ?? 0).compareTo((a['durationMs'] as num?)?.toInt() ?? 0),
+        _ => (a['title'] as String? ?? '').toLowerCase().compareTo((b['title'] as String? ?? '').toLowerCase()),
+      };
+    });
+    return copy;
+  }
+
+  Widget _buildOnlineTrackView(List<Map<String, dynamic>> items, ColorScheme cs) {
+    if (items.isEmpty) {
+      return const Center(child: Text('No tracks found', style: TextStyle(color: SwTheme.textMuted)));
+    }
+    final style = _effectiveViewStyle;
+    if (style == LibraryViewStyle.grid) {
+      return GridView.builder(
+        cacheExtent: 320,
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 175),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: 0.82,
+        ),
+        itemCount: items.length,
+        itemBuilder: (_, i) {
+          final t = items[i];
+          final path = t['path'] as String? ?? '';
+          final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? t['artUrl'] as String : path;
+          final isCur = path == widget.currentPath;
+          return SubtleSpringTap(
+            scaleDown: 0.96,
+            onTap: () => _playFromSource(items, i, sourceTab: 9, sourceGroup: null),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: isCur ? cs.primary.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Center(
+                      child: TrackArtThumbnail(path: artKey, size: 132, radius: 16),
                     ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.playlist_add_check_rounded, size: 16, color: Color(0xFF1DB954)),
-                        SizedBox(width: 6),
-                        Text(
-                          'Spotify Import',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF1DB954)),
-                        ),
-                      ],
-                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Text(
+                    t['title'] as String? ?? 'Unknown',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: isCur ? cs.primary : SwTheme.textPrimary),
+                  ),
+                  Text(
+                    t['artist'] as String? ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11.5, color: SwTheme.textMuted),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    final showArt = style == LibraryViewStyle.listArt;
+    return ListView.builder(
+      controller: _onlineFeedScrollCtrl,
+      cacheExtent: 360,
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 175),
+      itemCount: items.length + (_loadingMoreOnlineFeed ? 1 : 0),
+      itemBuilder: (_, i) {
+        if (i >= items.length) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2.2, color: cs.primary)),
+          );
+        }
+        final t = items[i];
+        final path = t['path'] as String? ?? '';
+        final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? t['artUrl'] as String : path;
+        final isCur = path == widget.currentPath;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Material(
+            color: isCur ? cs.primary.withValues(alpha: 0.14) : Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            child: ListTile(
+              dense: !showArt,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              leading: showArt ? TrackArtThumbnail(path: artKey, size: 46, radius: 12) : null,
+              title: Text(
+                t['title'] as String? ?? 'Unknown',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontWeight: FontWeight.w600, color: isCur ? cs.primary : SwTheme.textPrimary),
+              ),
+              subtitle: Text(
+                '${t['artist'] ?? ''} • Online',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_downloadingIds.contains(path))
+                    const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  else
+                    IconButton(
+                      icon: const Icon(Icons.download_rounded, size: 20, color: SwTheme.textSecondary),
+                      onPressed: () async {
+                        final vid = t['videoId'] as String? ?? path.replaceFirst('online://', '');
+                        setState(() => _downloadingIds.add(path));
+                        try {
+                          final saved = await _channel.invokeMethod<String>('downloadOnlineTrack', {
+                            'videoId': vid,
+                            'title': t['title'] ?? 'Track',
+                            'artist': t['artist'] ?? 'Melopii',
+                          });
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(saved != null ? 'Saved offline to Music/Melopii' : 'Download failed'),
+                              ),
+                            );
+                            if (saved != null) widget.onRescan();
+                          }
+                        } finally {
+                          if (mounted) setState(() => _downloadingIds.remove(path));
+                        }
+                      },
+                    ),
+                  Icon(Icons.play_circle_fill_rounded, color: cs.primary, size: 28),
+                ],
+              ),
+              onTap: () => _playFromSource(items, i, sourceTab: 9, sourceGroup: null),
             ),
           ),
-          AnimatedBuilder(
-            animation: _searchAnim,
-            builder: (_, __) {
-              if (_searchAnim.value < 0.1 || _onlineResults.isNotEmpty || _onlineLoading) {
-                return const SizedBox.shrink();
-              }
-              const suggestions = [
-                'The Weeknd',
-                'Taylor Swift',
-                'Sabrina Carpenter',
-                'Billie Eilish',
-                'Bruno Mars',
-                'Arijit Singh',
-                'Kendrick Lamar',
-                'Lo-Fi Beats',
-              ];
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.09), width: 0.7),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(Icons.auto_awesome_rounded, size: 14, color: cs.primary),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Trending Searches',
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: SwTheme.textSecondary),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: suggestions.map((s) {
-                              return SubtleSpringTap(
-                                onTap: () {
-                                  _searchCtrl.text = s;
-                                  _onlineSearchCtrl.text = s;
-                                  _runOnlineSearch(s);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                  decoration: BoxDecoration(
-                                    color: cs.primary.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: Text(
-                                    s,
-                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: cs.primary),
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
+        );
+      },
+    );
+  }
+
+  Widget _buildOnlineSearchViewBody(ColorScheme cs) {
+    final flatFeed = _sortedOnlineCopy(
+      _onlineFeed
+          .expand((s) => (s['tracks'] as List<dynamic>? ?? []))
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList(),
+    );
+    return Column(
+      children: [
         if (_onlineLoading || (_onlineResults.isEmpty && _onlineFeedLoading && _onlineFeed.isEmpty))
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 28),
             child: CircularProgressIndicator(color: cs.primary),
           )
-        else if (_onlineResults.isEmpty && _onlineFeed.isNotEmpty)
+        else if (_onlineResults.isEmpty && flatFeed.isNotEmpty)
           Expanded(
             child: RefreshIndicator(
               onRefresh: _loadOnlineHomeFeed,
               color: cs.primary,
-              child: ListView.builder(
-                cacheExtent: 320,
-                padding: const EdgeInsets.fromLTRB(18, 6, 18, 175),
-                itemCount: _onlineFeed.length,
-                itemBuilder: (_, secIdx) {
-                  final sec = _onlineFeed[secIdx];
-                  final secTitle = sec['title'] as String? ?? 'Discover';
-                  final items = (sec['tracks'] as List<dynamic>? ?? [])
-                      .map((e) => Map<String, dynamic>.from(e as Map))
-                      .toList();
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10, bottom: 10),
-                        child: Text(
-                          secTitle,
-                          style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700, letterSpacing: -0.3),
-                        ),
-                      ),
-                      SizedBox(
-                        height: 176,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: items.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 12),
-                          itemBuilder: (_, i) {
-                            final t = items[i];
-                            final path = t['path'] as String? ?? '';
-                            final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
-                            final isCur = path == widget.currentPath;
-                            return SubtleSpringTap(
-                              scaleDown: 0.96,
-                              onTap: () => _playFromSource(items, i, sourceTab: 9, sourceGroup: null),
-                              child: SizedBox(
-                                width: 124,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Stack(
-                                      children: [
-                                        TrackArtThumbnail(path: artKey, size: 124, radius: 18),
-                                        if (isCur)
-                                          Positioned(
-                                            right: 6,
-                                            bottom: 6,
-                                            child: Container(
-                                              padding: const EdgeInsets.all(5),
-                                              decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary),
-                                              child: const Icon(Icons.graphic_eq_rounded, size: 14, color: Colors.black),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      t['title'] as String? ?? 'Unknown',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: isCur ? cs.primary : SwTheme.textPrimary),
-                                    ),
-                                    Text(
-                                      t['artist'] as String? ?? '',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11, color: SwTheme.textMuted),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                  );
-                },
-              ),
+              child: _buildOnlineTrackView(flatFeed, cs),
             ),
           )
         else if (_onlineResults.isEmpty)
@@ -2139,80 +2762,14 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
                 onTap: _loadOnlineHomeFeed,
                 child: GlassSurface(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                  child: Text('Tap to Load Online Feed', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+                  child: Text('Tap to Load Online Music', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
                 ),
               ),
             ),
           )
         else
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 175),
-              itemCount: _onlineResults.length,
-              itemBuilder: (_, i) {
-                final t = _onlineResults[i];
-                final path = t['path'] as String? ?? '';
-                final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? t['artUrl'] as String : path;
-                final isCur = path == widget.currentPath;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Material(
-                    color: isCur ? cs.primary.withValues(alpha: 0.14) : Colors.transparent,
-                    borderRadius: BorderRadius.circular(16),
-                    child: ListTile(
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      leading: TrackArtThumbnail(path: artKey, size: 46, radius: 12),
-                      title: Text(
-                        t['title'] as String? ?? 'Unknown',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontWeight: FontWeight.w600, color: isCur ? cs.primary : SwTheme.textPrimary),
-                      ),
-                      subtitle: Text(
-                        '${t['artist'] ?? ''} • Online',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (_downloadingIds.contains(path))
-                            const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                          else
-                            IconButton(
-                              icon: const Icon(Icons.download_rounded, size: 20, color: SwTheme.textSecondary),
-                              onPressed: () async {
-                                final vid = t['videoId'] as String? ?? path.replaceFirst('online://', '');
-                                setState(() => _downloadingIds.add(path));
-                                try {
-                                  final saved = await _channel.invokeMethod<String>('downloadOnlineTrack', {
-                                    'videoId': vid,
-                                    'title': t['title'] ?? 'Track',
-                                    'artist': t['artist'] ?? 'Melopii',
-                                  });
-                                  if (mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(saved != null ? 'Saved offline to Music/Melopii' : 'Download failed'),
-                                      ),
-                                    );
-                                    if (saved != null) widget.onRescan();
-                                  }
-                                } finally {
-                                  if (mounted) setState(() => _downloadingIds.remove(path));
-                                }
-                              },
-                            ),
-                          Icon(Icons.play_circle_fill_rounded, color: cs.primary, size: 28),
-                        ],
-                      ),
-                      onTap: () => _playFromSource(_onlineResults, i, sourceTab: 9, sourceGroup: null),
-                    ),
-                  ),
-                );
-              },
-            ),
+            child: _buildOnlineTrackView(_sortedOnlineCopy(_onlineResults), cs),
           ),
       ],
     );
@@ -2221,119 +2778,235 @@ class LibraryTabState extends State<LibraryTab> with SingleTickerProviderStateMi
   Future<void> _openSpotifyImportDialog(ColorScheme cs) async {
     final ctrl = TextEditingController();
     String? errorMsg;
-    await showDialog<void>(
+    await showIosSpringDialog<void>(
       context: context,
       barrierDismissible: !_spotifyImporting,
       builder: (dlgCtx) => StatefulBuilder(
-        builder: (dlgCtx, setDlg) => AlertDialog(
-          backgroundColor: const Color(0xFF171722),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title: const Row(
-            children: [
-              Icon(Icons.playlist_add_check_rounded, color: Color(0xFF1DB954), size: 26),
-              SizedBox(width: 10),
-              Text('Import Spotify Playlist', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Paste any public Spotify playlist URL or URI. Tracks are matched automatically for streaming.',
-                style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                enabled: !_spotifyImporting,
-                decoration: InputDecoration(
-                  hintText: 'https://open.spotify.com/playlist/...',
-                  hintStyle: const TextStyle(fontSize: 13, color: SwTheme.textMuted),
-                  filled: true,
-                  fillColor: Colors.white.withValues(alpha: 0.06),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-                ),
-              ),
-              if (_spotifyImporting) ...[
-                const SizedBox(height: 14),
-                ValueListenableBuilder<(int, int)?>(
-                  valueListenable: spotifyProgress,
-                  builder: (_, prog, __) {
-                    final label = prog == null ? 'Fetching Spotify playlist...' : 'Matching tracks ${prog.$1} / ${prog.$2}...';
-                    return Row(
+        builder: (dlgCtx, setDlg) => Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(28),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Container(
+                padding: const EdgeInsets.all(22),
+                color: const Color(0xD8151520),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
                       children: [
-                        const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF1DB954))),
-                        const SizedBox(width: 10),
-                        Text(label, style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                        Icon(
+                          Icons.playlist_add_check_rounded,
+                          color: Color(0xFF1DB954),
+                          size: 32,
+                          shadows: [Shadow(color: Color(0x661DB954), blurRadius: 14)],
+                        ),
+                        SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Spotify Import',
+                            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                          ),
+                        ),
                       ],
-                    );
-                  },
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Paste any public Spotify playlist URL or URI. Tracks are matched automatically for streaming.',
+                      style: TextStyle(fontSize: 13, color: SwTheme.textSecondary),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: ctrl,
+                      enabled: !_spotifyImporting,
+                      decoration: InputDecoration(
+                        hintText: 'https://open.spotify.com/playlist/...',
+                        hintStyle: const TextStyle(fontSize: 13.5, color: SwTheme.textMuted),
+                        filled: true,
+                        fillColor: Colors.white.withValues(alpha: 0.07),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+                      ),
+                    ),
+                    if (_spotifyImporting) ...[
+                      const SizedBox(height: 14),
+                      ValueListenableBuilder<(int, int)?>(
+                        valueListenable: spotifyProgress,
+                        builder: (_, prog, __) {
+                          final label = prog == null ? 'Fetching Spotify playlist...' : 'Matching tracks ${prog.$1} / ${prog.$2}...';
+                          return Row(
+                            children: [
+                              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF1DB954))),
+                              const SizedBox(width: 10),
+                              Text(label, style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 10),
+                      Text(errorMsg!, style: const TextStyle(fontSize: 12.5, color: Colors.redAccent)),
+                    ],
+                    const SizedBox(height: 18),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        SubtleSpringTap(
+                          onTap: _spotifyImporting ? null : () => Navigator.pop(dlgCtx),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            child: Text('Cancel', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: SwTheme.textSecondary)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SubtleSpringTap(
+                          onTap: _spotifyImporting
+                              ? null
+                              : () async {
+                                  final url = ctrl.text.trim();
+                                  if (url.isEmpty) return;
+                                  setDlg(() {
+                                    _spotifyImporting = true;
+                                    errorMsg = null;
+                                  });
+                                  try {
+                                    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('importSpotifyPlaylist', {'url': url});
+                                    if (res != null) {
+                                      final name = res['name'] as String? ?? 'Spotify Import';
+                                      final rawTracks = (res['tracks'] as List<dynamic>? ?? [])
+                                          .map((e) => Map<String, dynamic>.from(e as Map))
+                                          .toList();
+                                      if (rawTracks.isEmpty) {
+                                        setDlg(() {
+                                          _spotifyImporting = false;
+                                          errorMsg = 'No playable matches found.';
+                                        });
+                                        return;
+                                      }
+                                      widget.onImportOnlinePlaylist?.call(name, rawTracks);
+                                      if (dlgCtx.mounted) Navigator.pop(dlgCtx);
+                                      if (mounted) {
+                                        setState(() => _subTab = 1);
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Imported "$name" (${rawTracks.length} tracks)')),
+                                        );
+                                      }
+                                    }
+                                  } catch (e) {
+                                    setDlg(() {
+                                      _spotifyImporting = false;
+                                      errorMsg = e.toString().replaceFirst('PlatformException(SPOTIFY_IMPORT, ', '').replaceAll(', null, null)', '');
+                                    });
+                                  } finally {
+                                    _spotifyImporting = false;
+                                  }
+                                },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1DB954),
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            child: const Text('Import', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Colors.black)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              ],
-              if (errorMsg != null) ...[
-                const SizedBox(height: 10),
-                Text(errorMsg!, style: const TextStyle(fontSize: 12, color: Colors.redAccent)),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: _spotifyImporting ? null : () => Navigator.pop(dlgCtx),
-              child: const Text('Cancel', style: TextStyle(color: SwTheme.textSecondary)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1DB954),
-                foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               ),
-              onPressed: _spotifyImporting
-                  ? null
-                  : () async {
-                      final url = ctrl.text.trim();
-                      if (url.isEmpty) return;
-                      setDlg(() {
-                        _spotifyImporting = true;
-                        errorMsg = null;
-                      });
-                      try {
-                        final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('importSpotifyPlaylist', {'url': url});
-                        if (res != null) {
-                          final name = res['name'] as String? ?? 'Spotify Import';
-                          final rawTracks = (res['tracks'] as List<dynamic>? ?? [])
-                              .map((e) => Map<String, dynamic>.from(e as Map))
-                              .toList();
-                          if (rawTracks.isEmpty) {
-                            setDlg(() {
-                              _spotifyImporting = false;
-                              errorMsg = 'No playable matches found.';
-                            });
-                            return;
-                          }
-                          widget.onImportOnlinePlaylist?.call(name, rawTracks);
-                          if (dlgCtx.mounted) Navigator.pop(dlgCtx);
-                          if (mounted) {
-                            setState(() => _subTab = 1);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Imported "$name" (${rawTracks.length} tracks)')),
-                            );
-                          }
-                        }
-                      } catch (e) {
-                        setDlg(() {
-                          _spotifyImporting = false;
-                          errorMsg = e.toString().replaceFirst('PlatformException(SPOTIFY_IMPORT, ', '').replaceAll(', null, null)', '');
-                        });
-                      } finally {
-                        _spotifyImporting = false;
-                      }
-                    },
-              child: const Text('Import', style: TextStyle(fontWeight: FontWeight.w700)),
             ),
-          ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _buildRecentlyDeletedView(ColorScheme cs) {
+    final items = widget.trashTracks;
+    if (items.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.delete_sweep_rounded, size: 54, color: SwTheme.textMuted.withValues(alpha: 0.6)),
+            const SizedBox(height: 10),
+            const Text('Recently Deleted is empty', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: SwTheme.textSecondary)),
+            const SizedBox(height: 4),
+            const Text('Moved tracks appear here so you can restore them anytime', style: TextStyle(fontSize: 12.5, color: SwTheme.textMuted)),
+          ],
+        ),
+      );
+    }
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+          child: Row(
+            children: [
+              Text('${items.length} deleted tracks', style: const TextStyle(fontSize: 13, color: SwTheme.textSecondary, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              SubtleSpringTap(
+                onTap: () => widget.onEmptyTrash?.call(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Text('Empty Trash', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.redAccent)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 175),
+            itemCount: items.length,
+            itemBuilder: (_, i) {
+              final t = items[i];
+              final path = t['path'] as String? ?? '';
+              final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: GlassSurface(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  radius: 18,
+                  child: Row(
+                    children: [
+                      TrackArtThumbnail(path: artKey, size: 46, radius: 12),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(t['title'] as String? ?? 'Unknown', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+                            Text('${t['artist'] ?? ''} · ${t['album'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: SwTheme.textSecondary)),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Restore',
+                        icon: Icon(Icons.restore_rounded, color: cs.primary),
+                        onPressed: () => widget.onRestoreTrash?.call(t),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete Forever',
+                        icon: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+                        onPressed: () => widget.onDeleteForever?.call(t),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

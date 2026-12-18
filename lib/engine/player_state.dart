@@ -15,6 +15,18 @@ class PlayerTelemetry extends ChangeNotifier {
   bool trackEnded = false;
   bool gaplessAdvanced = false;
 
+  void resetTrack({int durationMs = 0}) {
+    isPlaying = false;
+    positionMs = 0;
+    this.durationMs = durationMs;
+    peakL = 0.0;
+    peakR = 0.0;
+    spectrum = List.filled(48, 0.0);
+    trackEnded = false;
+    gaplessAdvanced = false;
+    notifyListeners();
+  }
+
   void poll(bool visEnabled, {bool spinPhase = false}) {
     final (pl, pr) = _engine.getPeaks();
     final playing = _engine.isPlaying;

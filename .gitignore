@@ -51,6 +51,9 @@ app.*.map.json
 rust/target/
 android/.gradle/
 android/local.properties
+android/key.properties
+*.jks
+*.keystore
 android/hs_err_pid*.log
 *.apk
 *.aab

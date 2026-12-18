@@ -21,6 +21,7 @@ Future<T?> showSwMenu<T>({
   required BuildContext context,
   required RelativeRect position,
   required List<SwMenuOption<T>> items,
+  double maxHeight = 320,
 }) {
   final cs = Theme.of(context).colorScheme;
   return showGeneralDialog<T>(
@@ -53,7 +54,11 @@ Future<T?> showSwMenu<T>({
                         BoxShadow(color: Colors.black.withValues(alpha: 0.42), blurRadius: 24, offset: const Offset(0, 8)),
                       ],
                     ),
-                    child: Column(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: maxHeight),
+                      child: SingleChildScrollView(
+                        physics: const BouncingScrollPhysics(),
+                        child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: items.map((item) {
                     return InkWell(
@@ -86,6 +91,8 @@ Future<T?> showSwMenu<T>({
                       ),
                     );
                   }).toList(),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -100,8 +107,8 @@ Future<T?> showSwMenu<T>({
       return FadeTransition(
         opacity: curved,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.90, end: 1.0).animate(curved),
-          alignment: Alignment.topRight,
+          scale: Tween<double>(begin: 0.86, end: 1.0).animate(curved),
+          alignment: position.right > 0 ? Alignment.topRight : Alignment.topLeft,
           child: child,
         ),
       );

@@ -17,6 +17,7 @@ class WaveSeekbar extends StatefulWidget {
   final int durationMs;
   final double animPhase;
   final bool isPlaying;
+  final bool isLoading;
   final SeekbarStyle style;
   final ValueChanged<int> onSeek;
 
@@ -28,6 +29,7 @@ class WaveSeekbar extends StatefulWidget {
     required this.durationMs,
     this.animPhase = 0.0,
     this.isPlaying = false,
+    this.isLoading = false,
     this.style = SeekbarStyle.ecg,
     required this.onSeek,
   });
@@ -36,16 +38,45 @@ class WaveSeekbar extends StatefulWidget {
   State<WaveSeekbar> createState() => _WaveSeekbarState();
 }
 
-class _WaveSeekbarState extends State<WaveSeekbar> {
+class _WaveSeekbarState extends State<WaveSeekbar> with SingleTickerProviderStateMixin {
   double? _dragProgress;
+  AnimationController? _loadCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncLoader();
+  }
+
+  @override
+  void didUpdateWidget(covariant WaveSeekbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isLoading != widget.isLoading) _syncLoader();
+  }
+
+  void _syncLoader() {
+    if (widget.isLoading) {
+      _loadCtrl ??= AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+      if (!_loadCtrl!.isAnimating) _loadCtrl!.repeat();
+    } else {
+      _loadCtrl?.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _loadCtrl?.dispose();
+    super.dispose();
+  }
 
   void _handleTouch(Offset localPos, double width) {
-    if (width <= 0 || widget.durationMs <= 0) return;
+    if (widget.isLoading || width <= 0 || widget.durationMs <= 0) return;
     final p = (localPos.dx / width).clamp(0.0, 1.0);
     setState(() => _dragProgress = p);
   }
 
   void _commitTouch() {
+    if (widget.isLoading) return;
     if (_dragProgress != null && widget.durationMs > 0) {
       widget.onSeek((_dragProgress! * widget.durationMs).round());
     }
@@ -73,18 +104,23 @@ class _WaveSeekbarState extends State<WaveSeekbar> {
           child: SizedBox(
             height: 52,
             width: w,
-            child: CustomPaint(
-              painter: _SeekPainter(
-                bars: widget.bars,
-                spectrum: widget.spectrum,
-                progress: progress,
-                animPhase: widget.animPhase,
-                isPlaying: widget.isPlaying,
-                style: widget.style,
-                activeColor: cs.primary,
-                secondaryColor: cs.secondary,
-                inactiveColor: Colors.white.withValues(alpha: 0.16),
-                scrubbing: _dragProgress != null,
+            child: AnimatedBuilder(
+              animation: _loadCtrl ?? kAlwaysDismissedAnimation,
+              builder: (_, _) => CustomPaint(
+                painter: _SeekPainter(
+                  bars: widget.bars,
+                  spectrum: widget.spectrum,
+                  progress: progress,
+                  animPhase: widget.animPhase,
+                  isPlaying: widget.isPlaying,
+                  isLoading: widget.isLoading,
+                  loadPhase: _loadCtrl?.value ?? 0.0,
+                  style: widget.style,
+                  activeColor: cs.primary,
+                  secondaryColor: cs.secondary,
+                  inactiveColor: Colors.white.withValues(alpha: 0.16),
+                  scrubbing: _dragProgress != null,
+                ),
               ),
             ),
           ),
@@ -100,6 +136,8 @@ class _SeekPainter extends CustomPainter {
   final double progress;
   final double animPhase;
   final bool isPlaying;
+  final bool isLoading;
+  final double loadPhase;
   final SeekbarStyle style;
   final Color activeColor;
   final Color secondaryColor;
@@ -112,6 +150,8 @@ class _SeekPainter extends CustomPainter {
     required this.progress,
     required this.animPhase,
     required this.isPlaying,
+    required this.isLoading,
+    required this.loadPhase,
     required this.style,
     required this.activeColor,
     required this.secondaryColor,
@@ -165,6 +205,11 @@ class _SeekPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
+    if (isLoading) {
+      _paintLoading(canvas, size);
+      canvas.restore();
+      return;
+    }
     switch (style) {
       case SeekbarStyle.ecg:
         _paintEcg(canvas, size);
@@ -180,6 +225,28 @@ class _SeekPainter extends CustomPainter {
         _paintNormal(canvas, size);
     }
     canvas.restore();
+  }
+
+  void _paintLoading(Canvas canvas, Size size) {
+    final midY = size.height / 2;
+    const barCount = 44;
+    final step = size.width / barCount;
+    for (int i = 0; i < barCount; i++) {
+      final t = i / (barCount - 1);
+      final dist = ((t - loadPhase + 1.0) % 1.0);
+      final shimmer = (1.0 - (dist * 3.2).clamp(0.0, 1.0));
+      final wave = 0.25 + 0.55 * (0.5 + 0.5 * math.sin(t * math.pi * 4.0 + loadPhase * math.pi * 2.0));
+      final h = (6.0 + wave * 14.0 + shimmer * 6.0).clamp(4.0, size.height - 14.0);
+      final x = i * step + step * 0.22;
+      final w = (step * 0.54).clamp(2.0, 4.5);
+      final paint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.14 + shimmer * 0.24)
+        ..style = PaintingStyle.fill;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x, midY - h / 2, w, h), const Radius.circular(3)),
+        paint,
+      );
+    }
   }
 
   void _paintEcg(Canvas canvas, Size size) {

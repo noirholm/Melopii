@@ -52,6 +52,9 @@ typedef _AdvFxDart = void Function(double, double, double);
 typedef _ModesC = Void Function(Bool, Bool);
 typedef _ModesDart = void Function(bool, bool);
 
+typedef _3dAudioC = Void Function(Float, Float);
+typedef _3dAudioDart = void Function(double, double);
+
 typedef _SpecC = Void Function(Pointer<Float>, Uint32);
 typedef _SpecDart = void Function(Pointer<Float>, int);
 
@@ -92,6 +95,7 @@ class SoundWebsEngine {
   late final _RevFullDart _setReverbFull;
   late final _F32Dart _setVirtualization;
   late final _AdvFxDart _setAdvancedFx;
+  _3dAudioDart? _set3dAudio;
   late final _ModesDart _setSoundModes;
   late final _SpecDart _getSpectrum;
   late final _BoolDart _setMono;
@@ -136,6 +140,9 @@ class SoundWebsEngine {
     _setReverbFull = _lib.lookupFunction<_RevFullC, _RevFullDart>('sw_set_reverb_full');
     _setVirtualization = _lib.lookupFunction<_F32C, _F32Dart>('sw_set_virtualization');
     _setAdvancedFx = _lib.lookupFunction<_AdvFxC, _AdvFxDart>('sw_set_advanced_fx');
+    try {
+      _set3dAudio = _lib.lookupFunction<_3dAudioC, _3dAudioDart>('sw_set_3d_audio');
+    } catch (_) {}
     _setSoundModes = _lib.lookupFunction<_ModesC, _ModesDart>('sw_set_sound_modes');
     _getSpectrum = _lib.lookupFunction<_SpecC, _SpecDart>('sw_get_spectrum');
     _setMono = _lib.lookupFunction<_BoolC, _BoolDart>('sw_set_mono');
@@ -221,6 +228,9 @@ class SoundWebsEngine {
 
   void setSoundModes({required bool soundBoost, required bool soundOptimize}) =>
       _setSoundModes(soundBoost, soundOptimize);
+
+  void set3dAudio({required double speed, required double distance}) =>
+      _set3dAudio?.call(speed.clamp(0.0, 100.0), distance.clamp(0.0, 100.0));
 
   List<double> getSpectrum() {
     _getSpectrum(_specBuf, 48);

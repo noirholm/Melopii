@@ -54,6 +54,9 @@ class MorphingPlayerOverlay extends StatefulWidget {
   final int rating;
   final double albumCornerRadius;
   final int? sleepMinutesRemaining;
+  final bool showSeekButtons;
+  final String playerControlStyle; // 'fluffy', 'studio', 'minimal'
+  final bool isLoading;
 
   final ValueChanged<double> onDragUpdate;
   final ValueChanged<double> onDragEnd;
@@ -62,6 +65,7 @@ class MorphingPlayerOverlay extends StatefulWidget {
   final VoidCallback onPlayPause;
   final VoidCallback onPrev;
   final VoidCallback onNext;
+  final ValueChanged<int>? onSeekRelative;
   final ValueChanged<int> onSelectQueueIndex;
   final VoidCallback onToggleShuffle;
   final VoidCallback onToggleRepeat;
@@ -107,6 +111,9 @@ class MorphingPlayerOverlay extends StatefulWidget {
     required this.rating,
     required this.albumCornerRadius,
     required this.sleepMinutesRemaining,
+    this.showSeekButtons = false,
+    this.playerControlStyle = 'fluffy',
+    this.isLoading = false,
     required this.onDragUpdate,
     required this.onDragEnd,
     required this.onExpand,
@@ -114,6 +121,7 @@ class MorphingPlayerOverlay extends StatefulWidget {
     required this.onPlayPause,
     required this.onPrev,
     required this.onNext,
+    this.onSeekRelative,
     required this.onSelectQueueIndex,
     required this.onToggleShuffle,
     required this.onToggleRepeat,
@@ -147,6 +155,10 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
   double? _initialPinchDist;
   late final AnimationController _playPauseCtrl;
   late final AnimationController _discMorphCtrl;
+  late final AnimationController _lyricsCtrl;
+  final GlobalKey<LyricsSheetState> _lyricsKey = GlobalKey<LyricsSheetState>();
+  bool _lyricsNavVisible = true;
+  Timer? _lyricsNavTimer;
   final ValueNotifier<double> _discAngle = ValueNotifier<double>(0.0);
   double _prevNudge = 0.0;
   double _nextNudge = 0.0;
@@ -175,6 +187,11 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
       vsync: this,
       duration: const Duration(milliseconds: 420),
       value: initDisc ? 1.0 : 0.0,
+    );
+    _lyricsCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 340),
+      value: 0.0,
     );
     _lastVisPhase = widget.telemetry.visPhase;
     widget.telemetry.addListener(_onTelemetryTick);
@@ -223,9 +240,28 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     _scheduleFullScreenTimer();
   }
 
+  void _showLyricsNavTemporarily() {
+    _lyricsNavTimer?.cancel();
+    if (!_lyricsNavVisible && mounted) {
+      setState(() => _lyricsNavVisible = true);
+    }
+    _lyricsNavTimer = Timer(const Duration(milliseconds: 3500), () {
+      if (mounted && _stageMode == _CenterStageMode.lyrics) {
+        setState(() => _lyricsNavVisible = false);
+      }
+    });
+  }
+
   void _setStage(_CenterStageMode mode) {
     _revealChromeFromFullScreen();
     setState(() => _stageMode = mode);
+    if (mode == _CenterStageMode.lyrics) {
+      _lyricsCtrl.forward();
+      _showLyricsNavTemporarily();
+    } else {
+      _lyricsNavTimer?.cancel();
+      _lyricsCtrl.reverse();
+    }
     _scheduleFullScreenTimer();
   }
 
@@ -299,6 +335,8 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     widget.telemetry.removeListener(_onTelemetryTick);
     _playPauseCtrl.dispose();
     _discMorphCtrl.dispose();
+    _lyricsCtrl.dispose();
+    _lyricsNavTimer?.cancel();
     _discAngle.dispose();
     _fsIdleTimer?.cancel();
     _artPageCtrl.dispose();
@@ -355,7 +393,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final miniArtLeft = 10.0;
     final miniArtTop = (miniHeight - miniArtSize) / 2.0;
 
-    final targetStartArtLeft = hasArtOrigin ? (origin.left + 12.0 - sheetLeft) : miniArtLeft;
+    final targetStartArtLeft = hasArtOrigin ? (origin.left + 8.0 - sheetLeft) : miniArtLeft;
     final targetStartArtTop = hasArtOrigin
         ? (origin.top + (origin.height - miniArtSize) / 2.0 - (size.height - sheetBottom - sheetHeight))
         : miniArtTop;
@@ -366,11 +404,11 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     final squareRadius = switch (widget.albumArtStyle) {
       AlbumArtStyle.circle || AlbumArtStyle.vinyl => fullArtSize / 2,
       AlbumArtStyle.sharp => 8.0,
-      AlbumArtStyle.animeFrame => 26.0,
-      AlbumArtStyle.rounded => widget.albumCornerRadius,
+      AlbumArtStyle.animeFrame => 30.0,
+      AlbumArtStyle.rounded => math.max(widget.albumCornerRadius, 32.0),
     };
     final targetRadius = lerpDouble(squareRadius, fullArtSize / 2, discT)!;
-    final miniTargetRadius = lerpDouble(14.0, miniArtSize / 2, discT)!;
+    final miniTargetRadius = lerpDouble(16.0, miniArtSize / 2, discT)!;
     final artRadius = lerpDouble(miniTargetRadius, targetRadius, easedP)!;
 
     final title = widget.currentTrack?['title'] as String? ?? '';
@@ -489,9 +527,9 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                       progress: ratio,
                                       phase: widget.telemetry.visPhase,
                                       energy: (widget.telemetry.peakL + widget.telemetry.peakR) * 0.5,
-                                      primary: cs.primary,
-                                      secondary: cs.secondary,
-                                      isPlaying: widget.telemetry.isPlaying,
+                                      primary: widget.isLoading ? Colors.white.withValues(alpha: 0.45) : cs.primary,
+                                      secondary: widget.isLoading ? Colors.white.withValues(alpha: 0.25) : cs.secondary,
+                                      isPlaying: widget.telemetry.isPlaying && !widget.isLoading,
                                     ),
                                   );
                                 },
@@ -512,9 +550,23 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                               }
                             },
                             child: Padding(
-                              padding: const EdgeInsets.only(left: 64, right: 4),
+                              padding: const EdgeInsets.only(left: 10, right: 4),
                               child: Row(
                                 children: [
+                                  Opacity(
+                                    opacity: hasArtOrigin ? miniOpacity : 0.0,
+                                    child: SizedBox(
+                                      width: miniArtSize,
+                                      height: miniArtSize,
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(miniTargetRadius),
+                                        child: widget.albumArt != null
+                                            ? Image.memory(widget.albumArt!, fit: BoxFit.cover, gaplessPlayback: true)
+                                            : AnimatedMelopiiPlaceholder(size: miniArtSize, color: cs.primary),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Align(
                                       alignment: Alignment.centerLeft,
@@ -616,6 +668,28 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                       child: Icon(Icons.keyboard_arrow_down_rounded, size: 28),
                                     ),
                                   ),
+                                  AnimatedBuilder(
+                                    animation: _lyricsCtrl,
+                                    builder: (_, __) {
+                                      final lt = Curves.easeOutQuart.transform(_lyricsCtrl.value);
+                                      if (lt <= 0.01) return const SizedBox.shrink();
+                                      return Opacity(
+                                        opacity: lt,
+                                        child: Transform.translate(
+                                          offset: Offset(-8 * (1 - lt), 0),
+                                          child: Text(
+                                            'Lyrics',
+                                            style: TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.w800,
+                                              letterSpacing: -0.3,
+                                              color: cs.primary,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
                                   const Expanded(child: SizedBox()),
                                   Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -666,7 +740,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                               ),
                             ),
 
-                            // Compact Balanced Lower Section (NO huge black void!)
+                            // Compact Balanced Lower Section
                             Positioned(
                               top: fullArtTop + fullArtSize + 20,
                               left: 22,
@@ -675,8 +749,14 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                                 children: [
-                            // Title + Artist (+ seamless Disc-Mode side actions: i, heart, 3-dot)
-                                  Row(
+                            // Title + Artist (fades out when lyrics transition moves title to top-center)
+                                  AnimatedBuilder(
+                                    animation: _lyricsCtrl,
+                                    builder: (_, child) => Opacity(
+                                      opacity: (1.0 - _lyricsCtrl.value * 2.2).clamp(0.0, 1.0),
+                                      child: IgnorePointer(ignoring: _lyricsCtrl.value > 0.2, child: child),
+                                    ),
+                                    child: Row(
                                     crossAxisAlignment: CrossAxisAlignment.center,
                                     children: [
                                       Expanded(
@@ -699,39 +779,38 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                           ],
                                         ),
                                       ),
-                                      AnimatedOpacity(
-                                        duration: const Duration(milliseconds: 260),
-                                        opacity: isDiskMode ? 1.0 : 0.0,
-                                        child: IgnorePointer(
-                                          ignoring: !isDiskMode,
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              _artCircleBtn(
-                                                widget.rating > 0 ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                                                widget.rating > 0,
-                                                cs,
-                                                () {
-                                                  HapticFeedback.selectionClick();
-                                                  widget.onToggleRating();
-                                                },
-                                              ),
-                                              const SizedBox(width: 6),
-                                              _artCircleBtn(Icons.info_outline_rounded, false, cs, widget.onOpenAudioInfo),
-                                              const SizedBox(width: 6),
-                                              _artCircleBtn(Icons.more_vert_rounded, false, cs, () {
+                                      if (isDiskMode)
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _artCircleBtn(
+                                              widget.rating > 0 ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                              widget.rating > 0,
+                                              cs,
+                                              () {
                                                 HapticFeedback.selectionClick();
-                                                _setStage(_CenterStageMode.bento);
-                                              }),
-                                            ],
-                                          ),
+                                                widget.onToggleRating();
+                                              },
+                                            ),
+                                            const SizedBox(width: 6),
+                                            _artCircleBtn(
+                                              _stageMode == _CenterStageMode.bento ? Icons.close_rounded : Icons.more_vert_rounded,
+                                              _stageMode == _CenterStageMode.bento,
+                                              cs,
+                                              () {
+                                                HapticFeedback.selectionClick();
+                                                _setStage(_stageMode == _CenterStageMode.bento
+                                                    ? _CenterStageMode.cover
+                                                    : _CenterStageMode.bento);
+                                              },
+                                            ),
+                                          ],
                                         ),
-                                      ),
                                     ],
                                   ),
+                                  ),
 
-                                  // Top-Left of Seekbar: Stereo/Mono + Animated EQ
-                                  // Top-Right of Seekbar: Lyrics + Tempo (1.0x)
+                                  // Containerless bold fluffy controls above Seekbar + Expanding Lyrics Nav
                                   Column(
                                     children: [
                                       Row(
@@ -741,37 +820,26 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                               HapticFeedback.selectionClick();
                                               widget.onToggleMono();
                                             },
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                                              decoration: BoxDecoration(
-                                                color: widget.monoEnabled
-                                                    ? cs.primary.withValues(alpha: 0.20)
-                                                    : Colors.white.withValues(alpha: 0.06),
-                                                borderRadius: BorderRadius.circular(12),
-                                              ),
-                                              child: _StereoMonoIcon(
-                                                isMono: widget.monoEnabled,
-                                                color: widget.monoEnabled ? cs.primary : SwTheme.textSecondary,
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                              child: Icon(
+                                                widget.monoEnabled ? Icons.hearing_rounded : Icons.surround_sound_rounded,
+                                                size: 25,
+                                                color: widget.monoEnabled ? cs.primary : Colors.white.withValues(alpha: 0.78),
                                               ),
                                             ),
                                           ),
-                                          const SizedBox(width: 8),
+                                          const SizedBox(width: 10),
                                           JellySpringTap(
                                             onTap: () {
                                               HapticFeedback.selectionClick();
                                               widget.onOpenEq();
                                             },
-                                            child: ListenableBuilder(
-                                              listenable: widget.telemetry,
-                                              builder: (_, __) => Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                                                decoration: BoxDecoration(
-                                                  color: widget.eqEnabled
-                                                      ? cs.primary.withValues(alpha: 0.20)
-                                                      : Colors.white.withValues(alpha: 0.06),
-                                                  borderRadius: BorderRadius.circular(12),
-                                                ),
-                                                child: _AnimatedEqIcon(
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                              child: ListenableBuilder(
+                                                listenable: widget.telemetry,
+                                                builder: (_, __) => _AnimatedEqIcon(
                                                   active: widget.eqEnabled && widget.telemetry.isPlaying,
                                                   phase: widget.telemetry.visPhase,
                                                   color: widget.eqEnabled ? cs.primary : SwTheme.textMuted,
@@ -779,43 +847,81 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                               ),
                                             ),
                                           ),
-                                          const Spacer(),
+                                          Expanded(
+                                            child: AnimatedBuilder(
+                                              animation: _lyricsCtrl,
+                                              builder: (_, __) {
+                                                final lt = Curves.easeOutQuart.transform(_lyricsCtrl.value);
+                                                if (lt <= 0.02) return const SizedBox.shrink();
+                                                return AnimatedOpacity(
+                                                  duration: const Duration(milliseconds: 240),
+                                                  opacity: _lyricsNavVisible ? lt : 0.0,
+                                                  child: IgnorePointer(
+                                                    ignoring: !_lyricsNavVisible || lt < 0.5,
+                                                    child: Row(
+                                                      mainAxisAlignment: MainAxisAlignment.center,
+                                                      children: [
+                                                        JellySpringTap(
+                                                          onTap: () {
+                                                            _showLyricsNavTemporarily();
+                                                            _lyricsKey.currentState?.fetchOnline();
+                                                          },
+                                                          child: Padding(
+                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                            child: Icon(Icons.cloud_download_rounded, size: 23, color: cs.primary),
+                                                          ),
+                                                        ),
+                                                        JellySpringTap(
+                                                          onTap: () {
+                                                            _showLyricsNavTemporarily();
+                                                            _lyricsKey.currentState?.pickFileLyrics();
+                                                          },
+                                                          child: Padding(
+                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                            child: Icon(Icons.folder_open_rounded, size: 23, color: Colors.white.withValues(alpha: 0.85)),
+                                                          ),
+                                                        ),
+                                                        JellySpringTap(
+                                                          onTap: () {
+                                                            _showLyricsNavTemporarily();
+                                                            _lyricsKey.currentState?.openEditDialog();
+                                                          },
+                                                          child: Padding(
+                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                            child: Icon(Icons.edit_note_rounded, size: 25, color: Colors.white.withValues(alpha: 0.85)),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ),
                                           JellySpringTap(
                                             onTap: () => _setStage(
                                               _stageMode == _CenterStageMode.lyrics ? _CenterStageMode.cover : _CenterStageMode.lyrics,
                                             ),
-                                            child: Container(
-                                              padding: const EdgeInsets.all(7),
-                                              decoration: BoxDecoration(
-                                                color: lyricsActive
-                                                    ? cs.primary.withValues(alpha: 0.22)
-                                                    : Colors.white.withValues(alpha: 0.06),
-                                                shape: BoxShape.circle,
-                                              ),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                                               child: Icon(
                                                 lyricsActive ? Icons.lyrics_rounded : Icons.lyrics_outlined,
-                                                size: 17,
-                                                color: lyricsActive ? cs.primary : SwTheme.textSecondary,
+                                                size: 25,
+                                                color: lyricsActive ? cs.primary : SwTheme.textMuted,
                                               ),
                                             ),
                                           ),
-                                          const SizedBox(width: 8),
+                                          const SizedBox(width: 10),
                                           JellySpringTap(
                                             onTap: widget.onOpenTempo,
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                              decoration: BoxDecoration(
-                                                color: (widget.tempo - 1.0).abs() > 0.02
-                                                    ? cs.primary.withValues(alpha: 0.22)
-                                                    : Colors.white.withValues(alpha: 0.06),
-                                                borderRadius: BorderRadius.circular(12),
-                                              ),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                                               child: Text(
                                                 '${widget.tempo.toStringAsFixed(2)}x',
                                                 style: TextStyle(
-                                                  fontSize: 11.5,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: (widget.tempo - 1.0).abs() > 0.02 ? cs.primary : SwTheme.textSecondary,
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: (widget.tempo - 1.0).abs() > 0.02 ? cs.primary : SwTheme.textMuted,
                                                 ),
                                               ),
                                             ),
@@ -834,6 +940,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                               durationMs: widget.telemetry.durationMs,
                                               animPhase: widget.telemetry.visPhase,
                                               isPlaying: widget.telemetry.isPlaying,
+                                              isLoading: widget.isLoading,
                                               style: widget.seekbarStyle,
                                               onSeek: (ms) {
                                                 _revealChromeFromFullScreen();
@@ -843,7 +950,14 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                             Row(
                                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                               children: [
-                                                Text(_fmt(widget.telemetry.positionMs), style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: SwTheme.textSecondary)),
+                                                Text(
+                                                  widget.isLoading ? 'Loading...' : _fmt(widget.telemetry.positionMs),
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: widget.isLoading ? SwTheme.textMuted : SwTheme.textSecondary,
+                                                  ),
+                                                ),
                                                 Text(_fmt(widget.telemetry.durationMs), style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: SwTheme.textSecondary)),
                                               ],
                                             ),
@@ -853,42 +967,65 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                     ],
                                   ),
 
-                                  // Cute Bold Rounded Fluffy Literal Icons (NO containers!)
+                                  // Cute Bold Rounded Fluffy Literal Icons (customizable layout + optional -10s/+10s seek)
                                   Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    mainAxisAlignment: widget.playerControlStyle == 'minimal'
+                                        ? MainAxisAlignment.spaceEvenly
+                                        : MainAxisAlignment.spaceBetween,
                                     children: [
-                                      JellySpringTap(
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          widget.onToggleShuffle();
-                                        },
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(10),
-                                          child: CustomPaint(
-                                            size: const Size(24, 24),
-                                            painter: _FluffyShufflePainter(
-                                              color: widget.shuffle ? cs.primary : SwTheme.textMuted,
-                                              active: widget.shuffle,
+                                      if (widget.playerControlStyle != 'minimal')
+                                        JellySpringTap(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            widget.onToggleShuffle();
+                                          },
+                                          child: AnimatedScale(
+                                            scale: widget.shuffle ? 1.12 : 1.0,
+                                            duration: const Duration(milliseconds: 240),
+                                            curve: Curves.easeOutBack,
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(10),
+                                              child: CustomPaint(
+                                                size: const Size(27, 27),
+                                                painter: _FluffyShufflePainter(
+                                                  color: widget.shuffle ? cs.primary : SwTheme.textMuted,
+                                                  active: widget.shuffle,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
+                                      if (widget.showSeekButtons || widget.playerControlStyle == 'studio')
+                                        JellySpringTap(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            widget.onSeekRelative?.call(-10000);
+                                          },
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(8),
+                                            child: Icon(
+                                              Icons.replay_10_rounded,
+                                              size: 28,
+                                              color: Colors.white.withValues(alpha: 0.88),
+                                            ),
+                                          ),
+                                        ),
                                       JellySpringTap(
                                         onTap: () {
                                           HapticFeedback.selectionClick();
-                                          setState(() => _prevNudge = -8.0);
-                                          Future.delayed(const Duration(milliseconds: 110), () {
+                                          setState(() => _prevNudge = -10.0);
+                                          Future.delayed(const Duration(milliseconds: 120), () {
                                             if (mounted) setState(() => _prevNudge = 0.0);
                                           });
                                           widget.onPrev();
                                         },
                                         child: AnimatedContainer(
-                                          duration: const Duration(milliseconds: 220),
+                                          duration: const Duration(milliseconds: 260),
                                           curve: Curves.easeOutBack,
                                           transform: Matrix4.translationValues(_prevNudge, 0, 0),
                                           padding: const EdgeInsets.all(10),
                                           child: const CustomPaint(
-                                            size: Size(34, 34),
+                                            size: Size(38, 38),
                                             painter: _FluffySkipPainter(forward: false, color: Colors.white),
                                           ),
                                         ),
@@ -899,13 +1036,18 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                           _revealChromeFromFullScreen();
                                           widget.onPlayPause();
                                         },
-                                        child: AnimatedBuilder(
-                                          animation: _playPauseCtrl,
-                                          builder: (_, __) => CustomPaint(
-                                            size: const Size(52, 52),
-                                            painter: _FluffyPlayPausePainter(
-                                              t: _playPauseCtrl.value,
-                                              color: widget.telemetry.isPlaying ? cs.primary : Colors.white,
+                                        child: AnimatedScale(
+                                          scale: widget.telemetry.isPlaying ? 1.06 : 1.0,
+                                          duration: const Duration(milliseconds: 260),
+                                          curve: Curves.easeOutBack,
+                                          child: AnimatedBuilder(
+                                            animation: _playPauseCtrl,
+                                            builder: (_, __) => CustomPaint(
+                                              size: const Size(60, 60),
+                                              painter: _FluffyPlayPausePainter(
+                                                t: _playPauseCtrl.value,
+                                                color: widget.telemetry.isPlaying ? cs.primary : Colors.white,
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -913,39 +1055,60 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                                       JellySpringTap(
                                         onTap: () {
                                           HapticFeedback.selectionClick();
-                                          setState(() => _nextNudge = 8.0);
-                                          Future.delayed(const Duration(milliseconds: 110), () {
+                                          setState(() => _nextNudge = 10.0);
+                                          Future.delayed(const Duration(milliseconds: 120), () {
                                             if (mounted) setState(() => _nextNudge = 0.0);
                                           });
                                           widget.onNext();
                                         },
                                         child: AnimatedContainer(
-                                          duration: const Duration(milliseconds: 220),
+                                          duration: const Duration(milliseconds: 260),
                                           curve: Curves.easeOutBack,
                                           transform: Matrix4.translationValues(_nextNudge, 0, 0),
                                           padding: const EdgeInsets.all(10),
                                           child: const CustomPaint(
-                                            size: Size(34, 34),
+                                            size: Size(38, 38),
                                             painter: _FluffySkipPainter(forward: true, color: Colors.white),
                                           ),
                                         ),
                                       ),
-                                      JellySpringTap(
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          widget.onToggleRepeat();
-                                        },
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(10),
-                                          child: CustomPaint(
-                                            size: const Size(24, 24),
-                                            painter: _FluffyRepeatPainter(
-                                              mode: widget.repeatMode,
-                                              color: widget.repeatMode > 0 ? cs.primary : SwTheme.textMuted,
+                                      if (widget.showSeekButtons || widget.playerControlStyle == 'studio')
+                                        JellySpringTap(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            widget.onSeekRelative?.call(10000);
+                                          },
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(8),
+                                            child: Icon(
+                                              Icons.forward_10_rounded,
+                                              size: 28,
+                                              color: Colors.white.withValues(alpha: 0.88),
                                             ),
                                           ),
                                         ),
-                                      ),
+                                      if (widget.playerControlStyle != 'minimal')
+                                        JellySpringTap(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            widget.onToggleRepeat();
+                                          },
+                                          child: AnimatedScale(
+                                            scale: widget.repeatMode > 0 ? 1.12 : 1.0,
+                                            duration: const Duration(milliseconds: 240),
+                                            curve: Curves.easeOutBack,
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(10),
+                                              child: CustomPaint(
+                                                size: const Size(27, 27),
+                                                painter: _FluffyRepeatPainter(
+                                                  mode: widget.repeatMode,
+                                                  color: widget.repeatMode > 0 ? cs.primary : SwTheme.textMuted,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                     ],
                                   ),
                                 ],
@@ -992,9 +1155,11 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                   top: artTop,
                   width: artSize,
                   height: artSize,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 340),
-                    opacity: _fsChromeHidden ? 0.0 : 1.0,
+                  child: Opacity(
+                    opacity: 1.0,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 340),
+                      opacity: _fsChromeHidden ? 0.0 : 1.0,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -1034,63 +1199,18 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                           ),
                         ),
 
-                        // Bento Menu (morphs/scales & fades in cleanly over blurred cover)
+                        // Bento Menu (pure smooth fade-in / fade-out, no zoom)
                         AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 300),
-                          reverseDuration: const Duration(milliseconds: 200),
-                          switchInCurve: Curves.easeOutBack,
-                          switchOutCurve: Curves.easeInCubic,
-                          transitionBuilder: (child, anim) => FadeTransition(
-                            opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
-                            child: ScaleTransition(
-                              scale: Tween<double>(begin: 0.86, end: 1.0).animate(anim),
-                              child: child,
-                            ),
-                          ),
-                          child: _stageMode == _CenterStageMode.bento && p > 0.85
-                              ? _buildBentoMenu(cs, key: const ValueKey('stage_bento'))
-                              : const SizedBox.shrink(),
-                        ),
-
-                        // Upward-Morphed Lyrics with reliable swipe-down close
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 280),
+                          duration: const Duration(milliseconds: 220),
+                          reverseDuration: const Duration(milliseconds: 180),
                           switchInCurve: Curves.easeOutCubic,
                           switchOutCurve: Curves.easeInCubic,
                           transitionBuilder: (child, anim) => FadeTransition(
                             opacity: anim,
-                            child: SlideTransition(
-                              position: Tween<Offset>(begin: const Offset(0, 0.28), end: Offset.zero).animate(anim),
-                              child: child,
-                            ),
+                            child: child,
                           ),
-                          child: lyricsActive
-                              ? GestureDetector(
-                                  key: const ValueKey('stage_lyrics'),
-                                  behavior: HitTestBehavior.translucent,
-                                  onVerticalDragEnd: (d) {
-                                    if ((d.primaryVelocity ?? 0) > 160) {
-                                      HapticFeedback.selectionClick();
-                                      _setStage(_CenterStageMode.cover);
-                                    }
-                                  },
-                                  child: NotificationListener<ScrollNotification>(
-                                    onNotification: (n) {
-                                      if (n is OverscrollNotification && n.overscroll < -14) {
-                                        HapticFeedback.selectionClick();
-                                        _setStage(_CenterStageMode.cover);
-                                      }
-                                      return false;
-                                    },
-                                    child: LyricsSheet(
-                                      track: widget.currentTrack!,
-                                      telemetry: widget.telemetry,
-                                      onSeek: widget.onSeek,
-                                      inline: true,
-                                      onCloseInline: () => _setStage(_CenterStageMode.cover),
-                                    ),
-                                  ),
-                                )
+                          child: _stageMode == _CenterStageMode.bento && p > 0.85
+                              ? _buildBentoMenu(cs, isDiskMode: isDiskMode, key: const ValueKey('stage_bento'))
                               : const SizedBox.shrink(),
                         ),
 
@@ -1099,14 +1219,105 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                       ],
                     ),
                   ),
+                  ),
                 ),
-                // Seamless Morphing Visualizer Pill (lives in Top Nav -> slides right under top nav & expands smoothly)
-                if (widget.visEnabled && p > 0.82 && !_fsChromeHidden && _stageMode == _CenterStageMode.cover && !lyricsActive)
+
+                // Wide Fluid Lyrics Stage + Top-Center Transitioned Title (full width above seekbar)
+                if (p > 0.8)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: fullArtTop + fullArtSize + 64,
+                    child: AnimatedBuilder(
+                      animation: _lyricsCtrl,
+                      builder: (_, __) {
+                        final lt = Curves.easeOutQuart.transform(_lyricsCtrl.value);
+                        if (lt <= 0.01 || widget.currentTrack == null) return const SizedBox.shrink();
+                        return Opacity(
+                          opacity: lt,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: _showLyricsNavTemporarily,
+                            child: Stack(
+                              children: [
+                                // Top-Center Song Title & Artist with safety gap under Top Nav (tap+hold or swipe down to close)
+                                Positioned(
+                                  top: lerpDouble(fullArtTop + fullArtSize + 10, topPad + 54, lt)!,
+                                  left: 20,
+                                  right: 20,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onLongPressStart: (_) => HapticFeedback.selectionClick(),
+                                    onVerticalDragEnd: (d) {
+                                      if ((d.primaryVelocity ?? 0) > 120) {
+                                        HapticFeedback.selectionClick();
+                                        _setStage(_CenterStageMode.cover);
+                                      }
+                                    },
+                                    child: Column(
+                                      children: [
+                                        Text(
+                                          title,
+                                          textAlign: TextAlign.center,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          artist,
+                                          textAlign: TextAlign.center,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                // Wide, clean Lyrics body underneath title
+                                Positioned(
+                                  top: topPad + 114,
+                                  left: 10,
+                                  right: 10,
+                                  bottom: 6,
+                                  child: Transform.translate(
+                                    offset: Offset(0, 22 * (1 - lt)),
+                                    child: NotificationListener<ScrollNotification>(
+                                      onNotification: (n) {
+                                        if (n is OverscrollNotification && n.overscroll < -18) {
+                                          HapticFeedback.selectionClick();
+                                          _setStage(_CenterStageMode.cover);
+                                        }
+                                        return false;
+                                      },
+                                      child: LyricsSheet(
+                                        key: _lyricsKey,
+                                        track: widget.currentTrack!,
+                                        telemetry: widget.telemetry,
+                                        onSeek: widget.onSeek,
+                                        inline: true,
+                                        hideHeader: true,
+                                        onCloseInline: () => _setStage(_CenterStageMode.cover),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                // Seamless Morphing Visualizer Pill (shrinks width when Lyrics text appears on top-left)
+                if (widget.visEnabled && p > 0.82 && !_fsChromeHidden && _stageMode != _CenterStageMode.bento)
                   AnimatedPositioned(
                     duration: Duration(milliseconds: _visMenuOpen ? 360 : 280),
                     curve: _visMenuOpen ? Curves.easeOutQuart : Curves.easeInOutCubic,
                     top: _visMenuOpen ? topPad + 52 : topPad + 13,
-                    left: _visMenuOpen ? fullArtLeft + fullArtSize * 0.04 : 62,
+                    left: _visMenuOpen ? fullArtLeft + fullArtSize * 0.04 : (lyricsActive ? 116 : 62),
                     right: _visMenuOpen ? (sheetWidth - (fullArtLeft + fullArtSize * 0.96)) : 98,
                     height: _visMenuOpen ? fullArtSize * 0.72 : 30,
                     child: _buildMorphingVisPill(cs),
@@ -1251,7 +1462,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
               if (vy < -180) {
                 HapticFeedback.selectionClick();
                 _setStage(_CenterStageMode.lyrics);
-              } else if (vy > 240) {
+              } else if (vy > 140) {
                 widget.onDragEnd(-vy);
               }
             }
@@ -1265,16 +1476,7 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
             Container(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(artRadius),
-                color: const Color(0xFF16161E),
-                boxShadow: p > 0.3
-                    ? [
-                        BoxShadow(
-                          color: cs.primary.withValues(alpha: 0.28 * p),
-                          blurRadius: 42 * p,
-                          offset: Offset(0, 14 * p),
-                        ),
-                      ]
-                    : null,
+                color: Colors.transparent,
               ),
               clipBehavior: Clip.antiAlias,
               child: Stack(
@@ -1466,32 +1668,19 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
               ),
             ),
 
-            if (p > 0.75)
+            if (p > 0.75 && _stageMode != _CenterStageMode.bento)
               AnimatedOpacity(
-                duration: const Duration(milliseconds: 260),
+                duration: const Duration(milliseconds: 220),
                 opacity: isDiskMode ? 0.0 : ((p - 0.75) / 0.25).clamp(0.0, 1.0),
                 child: IgnorePointer(
                   ignoring: isDiskMode,
                   child: Stack(
                     children: [
-                      Positioned(
-                        top: 12,
-                        left: 12,
-                        child: _artCircleBtn(Icons.info_outline_rounded, false, cs, widget.onOpenAudioInfo),
-                      ),
-                      Positioned(
-                        top: 12,
-                        right: 12,
-                        child: _artCircleBtn(Icons.more_vert_rounded, false, cs, () {
-                          HapticFeedback.selectionClick();
-                          _setStage(_CenterStageMode.bento);
-                        }),
-                      ),
                       if (album.isNotEmpty)
                         Positioned(
                           left: 12,
                           bottom: 12,
-                          right: 58,
+                          right: 108,
                           child: Align(
                             alignment: Alignment.bottomLeft,
                             child: Container(
@@ -1512,14 +1701,36 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                       Positioned(
                         right: 12,
                         bottom: 12,
-                        child: _artCircleBtn(
-                          widget.rating > 0 ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                          widget.rating > 0,
-                          cs,
-                          () {
-                            HapticFeedback.selectionClick();
-                            widget.onToggleRating();
-                          },
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _artCircleBtn(
+                              widget.rating > 0 ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                              widget.rating > 0,
+                              cs,
+                              () {
+                                HapticFeedback.selectionClick();
+                                widget.onToggleRating();
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                            AnimatedRotation(
+                              turns: _stageMode == _CenterStageMode.bento ? 0.25 : 0.0,
+                              duration: const Duration(milliseconds: 240),
+                              curve: Curves.easeOutCubic,
+                              child: _artCircleBtn(
+                                _stageMode == _CenterStageMode.bento ? Icons.close_rounded : Icons.more_vert_rounded,
+                                _stageMode == _CenterStageMode.bento,
+                                cs,
+                                () {
+                                  HapticFeedback.selectionClick();
+                                  _setStage(_stageMode == _CenterStageMode.bento
+                                      ? _CenterStageMode.cover
+                                      : _CenterStageMode.bento);
+                                },
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -1533,31 +1744,24 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
     );
   }
 
-  Widget _buildBentoMenu(ColorScheme cs, {required Key key}) {
+  Widget _buildBentoMenu(ColorScheme cs, {required bool isDiskMode, required Key key}) {
     final track = widget.currentTrack!;
     return GestureDetector(
       key: key,
       onTap: () => _setStage(_CenterStageMode.cover),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('Track Actions', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-              GestureDetector(
-                onTap: () => _setStage(_CenterStageMode.cover),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.10), shape: BoxShape.circle),
-                  child: const Icon(Icons.close_rounded, size: 18),
-                ),
-              ),
-            ],
-          ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            color: const Color(0x9E141422),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.only(bottom: 10),
               child: Column(
                 children: [
                   Expanded(
@@ -1647,6 +1851,19 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
                         Expanded(
                           flex: 2,
                           child: _bentoTile(
+                            icon: Icons.info_outline_rounded,
+                            label: 'Track Info',
+                            accent: const Color(0xFF8BE9FD),
+                            onTap: () {
+                              _setStage(_CenterStageMode.cover);
+                              widget.onOpenAudioInfo();
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: _bentoTile(
                             icon: Icons.refresh_rounded,
                             label: 'Reload Art',
                             accent: const Color(0xFFFF79C6),
@@ -1663,9 +1880,42 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
               ),
             ),
           ),
+                SizedBox(
+                  height: 38,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Align(
+                        alignment: isDiskMode ? Alignment.center : Alignment.centerLeft,
+                        child: const Text(
+                          'Track Actions',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                        ),
+                      ),
+                      if (!isDiskMode)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: AnimatedRotation(
+                            turns: 0.25,
+                            duration: const Duration(milliseconds: 240),
+                            curve: Curves.easeOutCubic,
+                            child: _artCircleBtn(
+                              Icons.close_rounded,
+                              true,
+                              cs,
+                              () => _setStage(_CenterStageMode.cover),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
         ],
       ),
-    );
+    ),
+  ),
+  ),
+  );
   }
 
   Widget _bentoTile({
@@ -1682,16 +1932,16 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
         onTap();
       },
       child: Container(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(15),
         decoration: BoxDecoration(
-          color: highlight ? accent.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.09),
-          borderRadius: BorderRadius.circular(22),
+          color: highlight ? accent.withValues(alpha: 0.26) : Colors.white.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(24),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Icon(icon, size: 24, color: accent),
+            Icon(icon, size: 27, color: accent, shadows: [Shadow(color: accent.withValues(alpha: 0.45), blurRadius: 10)]),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1708,51 +1958,63 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
 
   Widget _buildMorphingVisPill(ColorScheme cs) {
     final autoActive = widget.visAutoMode != VisAutoMode.off;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(_visMenuOpen ? 24 : 18),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: _visMenuOpen ? 20 : 8, sigmaY: _visMenuOpen ? 20 : 8),
-        child: AnimatedContainer(
-          duration: Duration(milliseconds: _visMenuOpen ? 340 : 250),
-          curve: _visMenuOpen ? Curves.easeOutQuart : Curves.easeInOutCubic,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(_visMenuOpen ? 24 : 18),
-            color: _visMenuOpen ? const Color(0xEA12121C) : Colors.white.withValues(alpha: 0.09),
-            boxShadow: _visMenuOpen
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.48),
-                      blurRadius: 26,
-                      offset: const Offset(0, 10),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Column(
+    final pillBody = AnimatedContainer(
+      duration: Duration(milliseconds: _visMenuOpen ? 340 : 250),
+      curve: _visMenuOpen ? Curves.easeOutQuart : Curves.easeInOutCubic,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(_visMenuOpen ? 24 : 18),
+        color: _visMenuOpen ? const Color(0xEA12121C) : Colors.white.withValues(alpha: 0.11),
+        boxShadow: _visMenuOpen
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.48),
+                  blurRadius: 26,
+                  offset: const Offset(0, 10),
+                ),
+              ]
+            : null,
+      ),
+      child: Column(
             children: [
-              // Pinned Pill Header (always shows active visualizer on top + tiny auto-change algorithm icon on right)
+              // Pinned Pill Header (tap to open list, swipe left/right to switch visualizers!)
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
                   HapticFeedback.selectionClick();
                   setState(() => _visMenuOpen = !_visMenuOpen);
                 },
+                onHorizontalDragEnd: (d) {
+                  if (widget.visPresets.isEmpty) return;
+                  final vx = d.primaryVelocity ?? 0.0;
+                  if (vx.abs() < 120) return;
+                  HapticFeedback.selectionClick();
+                  final len = widget.visPresets.length;
+                  final nextIdx = vx < 0
+                      ? (widget.visIndex + 1) % len
+                      : (widget.visIndex - 1 + len) % len;
+                  widget.onSelectVisPreset(nextIdx);
+                },
                 child: SizedBox(
-                  height: _visMenuOpen ? 40 : 30,
+                  height: _visMenuOpen ? 44 : 34,
                   child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: _visMenuOpen ? 14 : 10),
+                    padding: EdgeInsets.symmetric(horizontal: _visMenuOpen ? 16 : 12),
                     child: Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            widget.visPreset.name,
-                            textAlign: _visMenuOpen ? TextAlign.left : TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: _visMenuOpen ? 12.5 : 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: _visMenuOpen ? cs.primary : Colors.white.withValues(alpha: 0.92),
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            switchInCurve: Curves.easeOutCubic,
+                            child: Text(
+                              widget.visPreset.name,
+                              key: ValueKey(widget.visPreset.name),
+                              textAlign: _visMenuOpen ? TextAlign.left : TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: _visMenuOpen ? 13.5 : 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: _visMenuOpen ? cs.primary : Colors.white.withValues(alpha: 0.94),
+                              ),
                             ),
                           ),
                         ),
@@ -1852,8 +2114,12 @@ class _MorphingPlayerOverlayState extends State<MorphingPlayerOverlay> with Tick
               ],
             ],
           ),
-        ),
-      ),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(_visMenuOpen ? 24 : 18),
+      child: _visMenuOpen
+          ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20), child: pillBody)
+          : pillBody,
     );
   }
 
@@ -1914,47 +2180,6 @@ class _ThreeStarVisIcon extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Custom-painted Stereo (dual overlapping rings) / Mono (single concentric ring) icon
-class _StereoMonoIcon extends StatelessWidget {
-  final bool isMono;
-  final Color color;
-  const _StereoMonoIcon({required this.isMono, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 22,
-      height: 15,
-      child: CustomPaint(painter: _StereoMonoPainter(isMono, color)),
-    );
-  }
-}
-
-class _StereoMonoPainter extends CustomPainter {
-  final bool isMono;
-  final Color color;
-  _StereoMonoPainter(this.isMono, this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.7;
-    final cy = size.height / 2;
-    if (isMono) {
-      canvas.drawCircle(Offset(size.width / 2, cy), 5.5, p);
-      canvas.drawCircle(Offset(size.width / 2, cy), 2.2, Paint()..color = color);
-    } else {
-      canvas.drawCircle(Offset(size.width / 2 - 3.5, cy), 4.8, p);
-      canvas.drawCircle(Offset(size.width / 2 + 3.5, cy), 4.8, p);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _StereoMonoPainter old) => old.isMono != isMono || old.color != color;
 }
 
 class _AnimatedEqIcon extends StatelessWidget {

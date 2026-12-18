@@ -2,17 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui';
-import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'data/languages_regions.dart';
 import 'data/milk_presets_100.dart';
 import 'data/presets.dart';
 import 'engine/art_cache.dart';
+import 'engine/melopii_ai.dart';
 import 'engine/player_state.dart';
 import 'engine/melopii_ffi.dart';
+import 'screens/ai_tab.dart';
 import 'screens/eq_tab.dart';
+import 'screens/home_tab.dart';
 import 'screens/library_tab.dart';
 import 'screens/settings_tab.dart';
 import 'theme/melopii_theme.dart';
@@ -23,6 +27,8 @@ import 'widgets/wave_seekbar.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache.maximumSize = 250;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 64 << 20;
   SoundWebsEngine.instance.init();
   runApp(const MelopiiApp());
 }
@@ -39,6 +45,7 @@ class MelopiiApp extends StatefulWidget {
 }
 
 class _MelopiiAppState extends State<MelopiiApp> {
+  MelopiiThemeStyle _themeStyle = MelopiiThemeStyle.piiPii;
   ColorScheme _scheme = const ColorScheme.dark(
     primary: SwTheme.defaultPrimary,
     secondary: SwTheme.defaultSecondary,
@@ -46,24 +53,54 @@ class _MelopiiAppState extends State<MelopiiApp> {
     onPrimary: Color(0xFF1E175E),
   );
 
-  Future<void> _updateDynamicColors(Uint8List? art, bool enabled, [int fallbackArgb = 0xFFC5C0FF]) async {
+  Future<void> _updateDynamicColors(Uint8List? art, bool enabled, [int fallbackArgb = 0xFFC5C0FF, MelopiiThemeStyle? style]) async {
+    if (style != null) {
+      _themeStyle = style;
+      SwTheme.activeStyle = style;
+    }
+    final isLight = _themeStyle == MelopiiThemeStyle.hollowLight;
+    final isNoir = _themeStyle == MelopiiThemeStyle.noir;
+    final canvas = isLight
+        ? SwTheme.canvasLight
+        : (isNoir ? SwTheme.canvasNoir : (_themeStyle == MelopiiThemeStyle.materialYou ? const Color(0xFF14161D) : SwTheme.canvas));
+
+    if (isNoir) {
+      if (!mounted) return;
+      setState(() {
+        _scheme = ColorScheme.dark(
+          primary: const Color(0xFFF0F0F5),
+          secondary: const Color(0xFF9E9EAC),
+          surface: canvas,
+          onPrimary: const Color(0xFF0A0A0E),
+        );
+      });
+      return;
+    }
+
     if (art == null || !enabled) {
       if (!mounted) return;
       final accent = Color(fallbackArgb);
       setState(() {
-        _scheme = ColorScheme.dark(
-          primary: accent,
-          secondary: Color.lerp(accent, SwTheme.defaultSecondary, 0.45) ?? SwTheme.defaultSecondary,
-          surface: SwTheme.canvas,
-          onPrimary: const Color(0xFF1E175E),
-        );
+        _scheme = isLight
+            ? ColorScheme.light(
+                primary: Color.lerp(accent, const Color(0xFF4F46E5), 0.35) ?? accent,
+                secondary: Color.lerp(accent, const Color(0xFF0284C7), 0.45) ?? SwTheme.defaultSecondary,
+                surface: canvas,
+                onPrimary: Colors.white,
+              )
+            : ColorScheme.dark(
+                primary: accent,
+                secondary: Color.lerp(accent, SwTheme.defaultSecondary, 0.45) ?? SwTheme.defaultSecondary,
+                surface: canvas,
+                onPrimary: const Color(0xFF1E175E),
+              );
       });
       return;
     }
     try {
       final extracted = await ColorScheme.fromImageProvider(
         provider: MemoryImage(art),
-        brightness: Brightness.dark,
+        brightness: isLight ? Brightness.light : Brightness.dark,
       );
       if (mounted) setState(() => _scheme = extracted);
     } catch (_) {}
@@ -71,14 +108,40 @@ class _MelopiiAppState extends State<MelopiiApp> {
 
   @override
   Widget build(BuildContext context) {
+    final isLight = _themeStyle == MelopiiThemeStyle.hollowLight;
+    final isNoir = _themeStyle == MelopiiThemeStyle.noir;
+    final bg = isLight
+        ? SwTheme.canvasLight
+        : (isNoir ? SwTheme.canvasNoir : (_themeStyle == MelopiiThemeStyle.materialYou ? const Color(0xFF14161D) : SwTheme.canvas));
     return MaterialApp(
       title: 'Melopii',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const CupertinoScrollBehavior(),
       theme: ThemeData(
         useMaterial3: true,
-        brightness: Brightness.dark,
+        brightness: isLight ? Brightness.light : Brightness.dark,
         colorScheme: _scheme,
-        scaffoldBackgroundColor: SwTheme.canvas,
+        scaffoldBackgroundColor: bg,
+        fontFamily: 'sans-serif-rounded',
+        fontFamilyFallback: const [
+          'sans-serif-rounded',
+          'Noto Sans',
+          'Noto Sans Bengali',
+          'Noto Sans Devanagari',
+          'Noto Sans CJK JP',
+          'Noto Sans CJK KR',
+          'Noto Sans CJK SC',
+          'Noto Sans Tamil',
+          'Noto Sans Telugu',
+          'Noto Sans Arabic',
+          'Roboto',
+        ],
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          },
+        ),
       ),
       home: MelopiiShell(onArtChanged: _updateDynamicColors),
     );
@@ -86,7 +149,7 @@ class _MelopiiAppState extends State<MelopiiApp> {
 }
 
 class MelopiiShell extends StatefulWidget {
-  final void Function(Uint8List? art, bool dynamicEnabled, [int fallbackArgb]) onArtChanged;
+  final void Function(Uint8List? art, bool dynamicEnabled, [int fallbackArgb, MelopiiThemeStyle? style]) onArtChanged;
   const MelopiiShell({super.key, required this.onArtChanged});
 
   @override
@@ -99,19 +162,65 @@ class _MelopiiShellState extends State<MelopiiShell>
   final _engine = SoundWebsEngine.instance;
   final _telemetry = PlayerTelemetry();
   final _libraryKey = GlobalKey<LibraryTabState>();
+  final _homeKey = GlobalKey<HomeTabState>();
+  final _settingsKey = GlobalKey<SettingsTabState>();
   final _guideDockLibKey = GlobalKey();
   final _guideDockEqKey = GlobalKey();
   final _guideDockSetKey = GlobalKey();
-  final _pageCtrl = PageController(initialPage: 0);
+  late final AnimationController _tabSlideCtrl;
+  int? _prevTab;
+  int _slideDir = 1;
+  bool _isDraggingTabs = false;
+  double _dragProgress = 0.0;
   late final AnimationController _sheetCtrl;
   Rect? _playerMorphOrigin;
   int _idlePollSkip = 0;
+  bool _onlineLoading = false;
+  String? _resolvedOnlineUrl;
+  ui.Image? _cachedBlurBg;
+  int _cachedBlurKey = 0;
 
-  int _tab = 0; // 0: Playlist, 1: Equalizer, 2: Settings
+  Future<void> _updateCachedBlurBg(Uint8List? bytes) async {
+    final key = bytes?.hashCode ?? 0;
+    if (key == _cachedBlurKey) return;
+    _cachedBlurKey = key;
+    if (bytes == null) {
+      if (mounted) setState(() => _cachedBlurBg = null);
+      return;
+    }
+    try {
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 96, targetHeight: 96);
+      final frame = await codec.getNextFrame();
+      final src = frame.image;
+      final rec = ui.PictureRecorder();
+      final canvas = ui.Canvas(rec, const ui.Rect.fromLTWH(0, 0, 96, 96));
+      final paint = ui.Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16);
+      canvas.drawImageRect(
+        src,
+        ui.Rect.fromLTWH(0, 0, src.width.toDouble(), src.height.toDouble()),
+        const ui.Rect.fromLTWH(0, 0, 96, 96),
+        paint,
+      );
+      final pic = rec.endRecording();
+      final blurred = await pic.toImage(96, 96);
+      src.dispose();
+      if (mounted && _cachedBlurKey == key) {
+        setState(() => _cachedBlurBg = blurred);
+      }
+    } catch (_) {}
+  }
+
+  int _tab = 2; // 0: Library, 1: Equalizer, 2: Home (Melopii), 3: Melopii AI, 4: Settings
+  MelopiiThemeStyle _themeStyle = MelopiiThemeStyle.piiPii;
   bool _openPlayerOnTap = false;
   bool _dynamicColors = true;
   bool _colorfulKnobs = true;
   double _albumCornerRadius = 26.0;
+  bool _showSeekButtons = false;
+  String _playerControlStyle = 'fluffy';
+  String _languageCode = 'en';
+  late String _regionCode = resolveAutoRegion(PlatformDispatcher.instance.locale.countryCode);
+  String _appIconVariant = 'auto';
   double _tempo = 1.0;
   double _visOpacity = 0.85;
   bool _gaplessPlayback = true;
@@ -126,16 +235,19 @@ class _MelopiiShellState extends State<MelopiiShell>
   VisMode _visMode = VisMode.overshadow;
   VisAutoMode _visAutoMode = VisAutoMode.off;
   bool _firstGuideShown = false;
+  final Set<String> _seenGuides = {};
+  String? _activeGuideKey;
   bool _showIntro = true;
   bool _showFirstGuide = false;
-  int _guideStep = 0;
   LibraryViewStyle _libraryViewStyle = LibraryViewStyle.listArt;
   bool _ignoreShortTracks = false;
   final Set<String> _excludedFolders = {};
   List<EqPreset> _userPresets = [];
 
   List<Map<String, dynamic>> _library = [];
+  List<Map<String, dynamic>> _trash = [];
   List<Map<String, dynamic>> _queue = [];
+  Set<String> get _trashPaths => _trash.map((e) => e['path'] as String? ?? '').toSet();
   int _queueIndex = -1;
   Uint8List? _albumArt;
   List<double> _waveformBars = List.filled(72, 0.25);
@@ -162,8 +274,11 @@ class _MelopiiShellState extends State<MelopiiShell>
   double _reverbMix = 22.0;
   double _virtualization = 0.0;
   double _rotation3d = 0.0;
+  double _distance3d = 55.0;
   double _pitchSemitones = 0.0;
   double _loudness = 0.0;
+  bool _notificationsEnabled = true;
+  bool _picksNotificationsEnabled = true;
   bool _soundBoost = false;
   bool _soundOptimize = false;
   bool _monoEnabled = false;
@@ -244,11 +359,20 @@ class _MelopiiShellState extends State<MelopiiShell>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _sheetCtrl = AnimationController(vsync: this, value: 0.0);
+    _tabSlideCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      value: 1.0,
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted && _prevTab != null) {
+          setState(() => _prevTab = null);
+        }
+      });
     Future.delayed(const Duration(milliseconds: 1250), () {
       if (mounted) {
         setState(() {
           _showIntro = false;
-          if (!_firstGuideShown) _showFirstGuide = true;
+          _triggerGuideFor('library');
         });
       }
     });
@@ -264,9 +388,34 @@ class _MelopiiShellState extends State<MelopiiShell>
     _loadLauncherIconState();
     _loadUserPresets();
     _loadPlaylists();
+    MelopiiAiEngine.instance.onHistoryChanged = _scheduleSaveState;
+    Future.delayed(const Duration(milliseconds: 350), () async {
+      try {
+        final act = await _channel.invokeMethod<String>('consumeLaunchAction');
+        if (act == 'open_widget_studio' && mounted) {
+          _switchTab(4);
+          Future.delayed(const Duration(milliseconds: 120), () {
+            _settingsKey.currentState?.openWidgetStudio();
+          });
+        }
+      } catch (_) {}
+    });
 
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onMediaAction') {
+      if (call.method == 'onLaunchAction') {
+        final act = (call.arguments as Map?)?['action'] as String?;
+        if (act == 'open_widget_studio' && mounted) {
+          _switchTab(4);
+          Future.delayed(const Duration(milliseconds: 120), () {
+            _settingsKey.currentState?.openWidgetStudio();
+          });
+        }
+      } else if (call.method == 'onVolumeChanged') {
+        final pct = (call.arguments as num?)?.toDouble();
+        if (pct != null && mounted) {
+          setState(() => _volumePercent = pct.clamp(0.0, 100.0));
+        }
+      } else if (call.method == 'onMediaAction') {
         switch (call.arguments) {
           case 'play_pause':
             _togglePlayPause();
@@ -275,9 +424,21 @@ class _MelopiiShellState extends State<MelopiiShell>
           case 'prev':
             _playPrev();
         }
+      } else if (call.method == 'onVoiceAiQuery') {
+        final q = (call.arguments as Map?)?['query'] as String? ?? '';
+        if (q.isNotEmpty) {
+          final res = await MelopiiAiEngine.instance.processPrompt(
+            prompt: q,
+            library: _visibleLibrary,
+            regionCode: _regionCode,
+            languageCode: _languageCode,
+          );
+          await _executeAiAction(res);
+        }
       } else if (call.method == 'onAudioEvent') {
         switch (call.arguments) {
           case 'becoming_noisy':
+          case 'device_disconnected':
             if (_telemetry.isPlaying) {
               _engine.pause();
               if (_queueIndex >= 0 && _queueIndex < _queue.length) _updateNotification(_queue[_queueIndex], false);
@@ -295,12 +456,13 @@ class _MelopiiShellState extends State<MelopiiShell>
               if (_queueIndex >= 0 && _queueIndex < _queue.length) _updateNotification(_queue[_queueIndex], true);
             }
           case 'headset_connected':
-            if (_resumeOnHeadset && !_telemetry.isPlaying && _queueIndex >= 0) {
+            if (_resumeOnHeadset && !_telemetry.isPlaying && _queueIndex >= 0 && _queueIndex < _queue.length) {
               _engine.resume();
               _updateNotification(_queue[_queueIndex], true);
             }
+          case 'bt_connected':
           case 'bluetooth_connected':
-            if (_resumeOnBluetooth && !_telemetry.isPlaying && _queueIndex >= 0) {
+            if (_resumeOnBluetooth && !_telemetry.isPlaying && _queueIndex >= 0 && _queueIndex < _queue.length) {
               _engine.resume();
               _updateNotification(_queue[_queueIndex], true);
             }
@@ -395,8 +557,16 @@ class _MelopiiShellState extends State<MelopiiShell>
         _reverbMix = (m['reverbMix'] as num?)?.toDouble() ?? _reverbMix;
         _virtualization = (m['virtualization'] as num?)?.toDouble() ?? _virtualization;
         _rotation3d = (m['rotation3d'] as num?)?.toDouble() ?? _rotation3d;
+        _distance3d = (m['distance3d'] as num?)?.toDouble() ?? _distance3d;
         _pitchSemitones = (m['pitchSemitones'] as num?)?.toDouble() ?? _pitchSemitones;
         _loudness = (m['loudness'] as num?)?.toDouble() ?? _loudness;
+        _notificationsEnabled = m['notificationsEnabled'] as bool? ?? _notificationsEnabled;
+        _picksNotificationsEnabled = m['picksNotificationsEnabled'] as bool? ?? _picksNotificationsEnabled;
+        final tsIdx = (m['themeStyle'] as num?)?.toInt() ?? 0;
+        if (tsIdx >= 0 && tsIdx < MelopiiThemeStyle.values.length) {
+          _themeStyle = MelopiiThemeStyle.values[tsIdx];
+        }
+        MelopiiAiEngine.instance.importChatLog(m['aiChatHistory']);
         _soundBoost = m['soundBoost'] as bool? ?? _soundBoost;
         _soundOptimize = m['soundOptimize'] as bool? ?? _soundOptimize;
         _monoEnabled = m['monoEnabled'] as bool? ?? _monoEnabled;
@@ -405,6 +575,24 @@ class _MelopiiShellState extends State<MelopiiShell>
         _colorfulKnobs = m['colorfulKnobs'] as bool? ?? _colorfulKnobs;
         _openPlayerOnTap = m['openPlayerOnTap'] as bool? ?? _openPlayerOnTap;
         _albumCornerRadius = (m['albumCornerRadius'] as num?)?.toDouble() ?? _albumCornerRadius;
+        _showSeekButtons = m['showSeekButtons'] as bool? ?? _showSeekButtons;
+        _playerControlStyle = m['playerControlStyle'] as String? ?? _playerControlStyle;
+        _languageCode = m['languageCode'] as String? ?? _languageCode;
+        _regionCode = m['regionCode'] as String? ?? _regionCode;
+        _appIconVariant = m['appIconVariant'] as String? ?? _appIconVariant;
+        final aiModeIdx = (m['aiMode'] as num?)?.toInt() ?? 0;
+        if (aiModeIdx >= 0 && aiModeIdx < AiProviderMode.values.length) {
+          MelopiiAiEngine.instance.mode = AiProviderMode.values[aiModeIdx];
+        }
+        MelopiiAiEngine.instance.geminiKey = m['geminiKey'] as String? ?? '';
+        MelopiiAiEngine.instance.groqKey = m['groqKey'] as String? ?? '';
+        if (_appIconVariant == 'auto') {
+          _channel.invokeMethod('setAppIconVariant', {'variant': 'auto'});
+        }
+        final rawTrash = m['trash'] as List<dynamic>?;
+        if (rawTrash != null) {
+          _trash = rawTrash.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
         _visEnabled = m['visEnabled'] as bool? ?? _visEnabled;
         _visOpacity = (m['visOpacity'] as num?)?.toDouble() ?? _visOpacity;
         _gaplessPlayback = m['gaplessPlayback'] as bool? ?? _gaplessPlayback;
@@ -462,6 +650,12 @@ class _MelopiiShellState extends State<MelopiiShell>
           _visAutoMode = VisAutoMode.values[vaIdx];
         }
         _firstGuideShown = m['firstGuideShown'] as bool? ?? false;
+        final rawGuides = m['seenGuides'] as List<dynamic>?;
+        if (rawGuides != null) {
+          _seenGuides.addAll(rawGuides.map((e) => e.toString()));
+        } else if (_firstGuideShown) {
+          _seenGuides.addAll({'library', 'eq', 'settings', 'player'});
+        }
         final libIdx = (m['libraryViewStyle'] as num?)?.toInt();
         if (libIdx != null && libIdx >= 0 && libIdx < LibraryViewStyle.values.length) {
           _libraryViewStyle = LibraryViewStyle.values[libIdx];
@@ -512,8 +706,13 @@ class _MelopiiShellState extends State<MelopiiShell>
         'reverbMix': _reverbMix,
         'virtualization': _virtualization,
         'rotation3d': _rotation3d,
+        'distance3d': _distance3d,
         'pitchSemitones': _pitchSemitones,
         'loudness': _loudness,
+        'notificationsEnabled': _notificationsEnabled,
+        'picksNotificationsEnabled': _picksNotificationsEnabled,
+        'themeStyle': _themeStyle.index,
+        'aiChatHistory': MelopiiAiEngine.instance.exportChatLog(),
         'soundBoost': _soundBoost,
         'soundOptimize': _soundOptimize,
         'monoEnabled': _monoEnabled,
@@ -522,6 +721,15 @@ class _MelopiiShellState extends State<MelopiiShell>
         'colorfulKnobs': _colorfulKnobs,
         'openPlayerOnTap': _openPlayerOnTap,
         'albumCornerRadius': _albumCornerRadius,
+        'showSeekButtons': _showSeekButtons,
+        'playerControlStyle': _playerControlStyle,
+        'languageCode': _languageCode,
+        'regionCode': _regionCode,
+        'appIconVariant': _appIconVariant,
+        'aiMode': MelopiiAiEngine.instance.mode.index,
+        'geminiKey': MelopiiAiEngine.instance.geminiKey,
+        'groqKey': MelopiiAiEngine.instance.groqKey,
+        'trash': _trash,
         'visEnabled': _visEnabled,
         'visOpacity': _visOpacity,
         'gaplessPlayback': _gaplessPlayback,
@@ -559,6 +767,7 @@ class _MelopiiShellState extends State<MelopiiShell>
         'visMode': _visMode.index,
         'visAutoMode': _visAutoMode.index,
         'firstGuideShown': _firstGuideShown,
+        'seenGuides': _seenGuides.toList(),
         'libraryViewStyle': _libraryViewStyle.index,
         'ignoreShortTracks': _ignoreShortTracks,
         'excludedFolders': _excludedFolders.toList(),
@@ -657,19 +866,28 @@ class _MelopiiShellState extends State<MelopiiShell>
     _pollTimer?.cancel();
     _sleepTimer?.cancel();
     _sheetCtrl.dispose();
-    _pageCtrl.dispose();
+    _tabSlideCtrl.dispose();
     _telemetry.dispose();
     super.dispose();
   }
 
   void _animateSheet(double target, {double velocity = 0.0}) {
-    final sim = SpringSimulation(
-      const SpringDescription(mass: 1.3, stiffness: 110.0, damping: 23.0),
-      _sheetCtrl.value,
-      target,
-      velocity,
+    if (target <= 0.1 && _queueIndex >= 0 && _queueIndex < _queue.length) {
+      final path = _queue[_queueIndex]['path'] as String?;
+      final rect = (_tab == 2 ? _homeKey.currentState?.rectForTrack(path) : null) ??
+          _libraryKey.currentState?.rectForTrack(path);
+      if (rect != null) _playerMorphOrigin = rect;
+    }
+    _sheetCtrl.animateTo(
+      target.clamp(0.0, 1.0),
+      duration: Duration(milliseconds: velocity.abs() > 800 ? 230 : 300),
+      curve: Curves.easeOutQuart,
     );
-    _sheetCtrl.animateWith(sim);
+    if (target >= 0.9) {
+      Future.delayed(const Duration(milliseconds: 340), () {
+        if (mounted && _sheetCtrl.value > 0.8) _triggerGuideFor('player');
+      });
+    }
   }
 
   void _applyAllDsp() {
@@ -696,6 +914,7 @@ class _MelopiiShellState extends State<MelopiiShell>
       pitchSemitones: _pitchSemitones,
       loudness: _loudness,
     );
+    _engine.set3dAudio(speed: _rotation3d, distance: _distance3d);
     _engine.setSoundModes(soundBoost: _soundBoost, soundOptimize: _soundOptimize);
     _engine.setMono(_monoEnabled);
     _syncGlobalDsp();
@@ -981,22 +1200,39 @@ class _MelopiiShellState extends State<MelopiiShell>
     final t = queue[index];
     final path = t['path'] as String;
     final artKey = (t['artUrl'] as String?)?.isNotEmpty == true ? (t['artUrl'] as String) : path;
-    final isOnline = path.startsWith('online://') || path.startsWith('audius://');
+    final isOnline = path.startsWith('online://') ||
+        path.startsWith('audius://') ||
+        path.startsWith('saavn://') ||
+        path.startsWith('hifi://');
     if (autoPlay) _channel.invokeMethod('requestAudioFocus');
     if (!isOnline) {
+      _onlineLoading = false;
+      _resolvedOnlineUrl = null;
       _engine.playFile(path);
       if (seekMs > 0) _engine.seekMs(seekMs);
       if (!autoPlay) _engine.pause();
       final nextIdx = (index + 1 < queue.length) ? index + 1 : (_repeatMode == 1 ? 0 : -1);
       final nextPath = nextIdx >= 0 ? queue[nextIdx]['path'] as String : null;
-      _engine.setNextFile((_gaplessPlayback && nextPath != null && !nextPath.startsWith('online://') && !nextPath.startsWith('audius://')) ? nextPath : null);
+      final nextOnline = nextPath != null &&
+          (nextPath.startsWith('online://') ||
+              nextPath.startsWith('audius://') ||
+              nextPath.startsWith('saavn://') ||
+              nextPath.startsWith('hifi://'));
+      _engine.setNextFile((_gaplessPlayback && nextPath != null && !nextOnline) ? nextPath : null);
     } else {
+      // Stop previous track immediately so it never keeps playing or showing stale seekbar if stream fails
+      _onlineLoading = true;
+      _resolvedOnlineUrl = null;
+      _engine.pause();
       _engine.setNextFile(null);
+      _telemetry.resetTrack(durationMs: (t['durationMs'] as num?)?.toInt() ?? 0);
+      _waveformBars = const [];
     }
     _scheduleSaveState();
     _autoFetchLyrics(t);
 
     final cachedArt = AlbumArtCache.instance.getCached(artKey);
+    _updateCachedBlurBg(cachedArt);
     setState(() {
       _queue = queue;
       _queueIndex = index;
@@ -1006,17 +1242,21 @@ class _MelopiiShellState extends State<MelopiiShell>
       _animateSheet(1.0);
     }
     widget.onArtChanged(cachedArt, _dynamicColors);
-    _updateNotification(t, autoPlay);
+    _updateNotification(t, !isOnline && autoPlay);
 
     if (isOnline) {
-      final videoId = path.startsWith('audius://') ? path : path.substring('online://'.length);
       final fbQuery = '${t['title'] ?? ''} ${t['artist'] ?? ''}'.trim();
-      _channel.invokeMethod<String>('resolveOnlineAudio', {'videoId': videoId, 'fallbackQuery': fbQuery}).then((resolved) {
+      _channel.invokeMethod<String>('resolveOnlineAudio', {'videoId': path, 'fallbackQuery': fbQuery}).then((resolved) {
         if (!mounted || _queueIndex != index || (_queue.isEmpty || _queue[index]['path'] != path)) return;
         if (resolved != null && resolved.isNotEmpty) {
+          setState(() {
+            _onlineLoading = false;
+            _resolvedOnlineUrl = resolved;
+          });
           _engine.playFile(resolved);
           if (seekMs > 0) _engine.seekMs(seekMs);
           if (!autoPlay) _engine.pause();
+          _updateNotification(t, autoPlay);
           compute(_computeWaveInIsolate, resolved).then((bars) {
             if (mounted && _queueIndex == index) {
               setState(() => _waveformBars = bars);
@@ -1027,13 +1267,23 @@ class _MelopiiShellState extends State<MelopiiShell>
           if (nextIdx >= 0) {
             final nextTrack = queue[nextIdx];
             final nextPath = nextTrack['path'] as String?;
-            if (nextPath != null && (nextPath.startsWith('online://') || nextPath.startsWith('audius://'))) {
-              final nextId = nextPath.startsWith('audius://') ? nextPath : nextPath.substring('online://'.length);
+            if (nextPath != null &&
+                (nextPath.startsWith('online://') ||
+                    nextPath.startsWith('audius://') ||
+                    nextPath.startsWith('saavn://') ||
+                    nextPath.startsWith('hifi://'))) {
               final nextFb = '${nextTrack['title'] ?? ''} ${nextTrack['artist'] ?? ''}'.trim();
-              _channel.invokeMethod('resolveOnlineAudio', {'videoId': nextId, 'fallbackQuery': nextFb});
+              _channel.invokeMethod('resolveOnlineAudio', {'videoId': nextPath, 'fallbackQuery': nextFb});
             }
           }
         } else {
+          setState(() {
+            _onlineLoading = false;
+            _resolvedOnlineUrl = null;
+          });
+          _engine.pause();
+          _telemetry.resetTrack();
+          _updateNotification(t, false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Could not resolve stream for ${t['title'] ?? 'track'}')),
           );
@@ -1050,6 +1300,7 @@ class _MelopiiShellState extends State<MelopiiShell>
     if (cachedArt == null) {
       AlbumArtCache.instance.load(artKey).then((art) {
         if (mounted && _queueIndex == index) {
+          _updateCachedBlurBg(art);
           setState(() => _albumArt = art);
           widget.onArtChanged(art, _dynamicColors);
         }
@@ -1064,8 +1315,36 @@ class _MelopiiShellState extends State<MelopiiShell>
         'artist': t['artist'] ?? 'Nholm Audio Engine',
         'playing': playing,
         'path': t['path'],
+        'artUrl': t['artUrl'],
+        'notificationsEnabled': _notificationsEnabled,
         'durationMs': (t['durationMs'] as num?)?.toInt() ?? _telemetry.durationMs,
         'posMs': _telemetry.positionMs,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _triggerPickNotification() async {
+    if (!_picksNotificationsEnabled) return;
+    final liked = _visibleLibrary.where((t) => (_ratings[t['path']] ?? 0) >= 4).toList();
+    String title = 'Melopii Daily Mix ♪';
+    String body = 'Fresh tracks ready to spin in your library, nya-pii!';
+    String query = '';
+    if (liked.isNotEmpty) {
+      liked.shuffle();
+      final pick = liked.first;
+      title = 'Because you liked "${pick['title']}" ♪';
+      body = 'Tap to jump back into ${pick['artist'] ?? 'your favorites'} & similar vibes~';
+      query = '${pick['title']} ${pick['artist'] ?? ''}'.trim();
+    } else if (_playlists.isNotEmpty) {
+      final pl = _playlists.first;
+      title = 'Playlist Spotlight: ${pl['name']} ✧';
+      body = 'Ready to play ${(pl['paths'] as List?)?.length ?? 0} curated tracks in Melopii!';
+    }
+    try {
+      await _channel.invokeMethod('sendRecommendationNotification', {
+        'title': title,
+        'body': body,
+        'query': query,
       });
     } catch (_) {}
   }
@@ -1074,6 +1353,18 @@ class _MelopiiShellState extends State<MelopiiShell>
     if (_queueIndex < 0 && _queue.isNotEmpty) {
       _playQueueIndex(_queue, 0);
       return;
+    }
+    if (_onlineLoading) return;
+    if (_queueIndex >= 0 && _queueIndex < _queue.length) {
+      final curPath = _queue[_queueIndex]['path'] as String? ?? '';
+      final isCurOnline = curPath.startsWith('online://') ||
+          curPath.startsWith('audius://') ||
+          curPath.startsWith('saavn://') ||
+          curPath.startsWith('hifi://');
+      if (isCurOnline && _resolvedOnlineUrl == null) {
+        _playQueueIndex(_queue, _queueIndex, autoPlay: true);
+        return;
+      }
     }
     final nextPlaying = !_telemetry.isPlaying;
     if (_telemetry.isPlaying) {
@@ -1130,37 +1421,393 @@ class _MelopiiShellState extends State<MelopiiShell>
     _playQueueIndex(_queue, prev);
   }
 
-  void _switchTab(int idx) {
-    setState(() => _tab = idx);
-    _pageCtrl.animateToPage(
-      idx,
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOutCubic,
-    );
-  }
+  Widget _fadeTabPage(int index, Widget child) {
+    final bool isCurrent = index == _tab;
+    final int? dragNeighbor = _isDraggingTabs
+        ? (_dragProgress > 0 ? (_tab > 0 ? _tab - 1 : null) : (_tab < 4 ? _tab + 1 : null))
+        : null;
+    final bool isSecondary = _isDraggingTabs ? (index == dragNeighbor) : (index == _prevTab);
+    final bool visible = isCurrent || isSecondary;
 
-  void _openAudioInfoSheet() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: SwTheme.canvas,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Audio Signal Path', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 14),
-            _infoRow('Decoder', 'Symphonia Multi-Format'),
-            _infoRow('Sample Rate', '${(_telemetry.sampleRate / 1000).toStringAsFixed(1)} kHz'),
-            _infoRow('Channels', '${_engine.channels} ch (${_monoEnabled ? "Mono" : "Stereo"})'),
-            _infoRow('Source Bit Depth', '${_engine.bitsPerSample}-bit -> 32-bit Float DSP'),
-            _infoRow('Output Engine', 'Oboe AAudio Low-Latency'),
-            _infoRow('Active Route', _outputDevice),
-          ],
+    return Offstage(
+      offstage: !visible,
+      child: TickerMode(
+        enabled: visible,
+        child: IgnorePointer(
+          ignoring: !isCurrent,
+          child: AnimatedBuilder(
+            animation: _tabSlideCtrl,
+            builder: (ctx, c) {
+              final w = MediaQuery.sizeOf(ctx).width;
+              double dx = 0.0;
+              double opacity = 1.0;
+
+              if (_isDraggingTabs) {
+                if (isCurrent) {
+                  dx = _dragProgress * w;
+                  opacity = (1.0 - _dragProgress.abs() * 0.45).clamp(0.0, 1.0);
+                } else if (isSecondary) {
+                  final dir = _dragProgress > 0 ? -1.0 : 1.0;
+                  dx = (dir + _dragProgress) * w;
+                  opacity = (0.55 + _dragProgress.abs() * 0.45).clamp(0.0, 1.0);
+                }
+              } else if (_prevTab != null && _tabSlideCtrl.isAnimating) {
+                final t = Curves.easeOutCubic.transform(_tabSlideCtrl.value);
+                if (isCurrent) {
+                  dx = _slideDir * w * (1.0 - t);
+                  opacity = (0.35 + 0.65 * t).clamp(0.0, 1.0);
+                } else if (isSecondary) {
+                  dx = -_slideDir * w * t;
+                  opacity = (1.0 - t).clamp(0.0, 1.0);
+                }
+              }
+
+              return Transform.translate(
+                offset: Offset(dx, 0),
+                child: Opacity(opacity: opacity, child: c),
+              );
+            },
+            child: RepaintBoundary(child: child),
+          ),
         ),
       ),
     );
+  }
+
+  void _triggerGuideFor(String key) {
+    if (_showIntro || _seenGuides.contains(key) || _activeGuideKey == key) return;
+    setState(() {
+      _activeGuideKey = key;
+      _showFirstGuide = true;
+    });
+  }
+
+  void _switchTab(int idx, {double startProgress = 0.0}) {
+    if (idx == _tab) {
+      if (idx == 0) _libraryKey.currentState?.resetToRoot();
+      return;
+    }
+    setState(() {
+      _prevTab = _tab;
+      _slideDir = idx > _tab ? 1 : -1;
+      _tab = idx;
+      _isDraggingTabs = false;
+      _dragProgress = 0.0;
+    });
+    _tabSlideCtrl.forward(from: startProgress.clamp(0.0, 0.95));
+    _triggerGuideFor(switch (idx) { 1 => 'eq', 2 => 'library', 3 => 'ai', 4 => 'settings', _ => 'library' });
+  }
+
+  void _openMelopiiAi() {
+    if (_sheetCtrl.value > 0.1) _animateSheet(0.0);
+    _switchTab(3);
+  }
+
+  Future<List<Map<String, dynamic>>> _executeAiAction(AiAgentResult res) async {
+    switch (res.action) {
+      case 'playback':
+        final cmd = res.params['cmd'] as String? ?? '';
+        if (cmd == 'pause') _engine.pause();
+        if (cmd == 'resume') _engine.resume();
+        if (cmd == 'next') _playNext();
+        if (cmd == 'prev') _playPrev();
+      case 'sleep_timer':
+        final mins = (res.params['minutes'] as num?)?.toInt() ?? 30;
+        setState(() => _sleepMinutesRemaining = mins);
+      case 'set_eq':
+        final pName = res.params['preset'] as String?;
+        if (pName != null) {
+          final match = kSoundWebsPresets.where((p) => p.name.toLowerCase() == pName.toLowerCase());
+          if (match.isNotEmpty) {
+            setState(() {
+              _presetName = match.first.name;
+              for (int i = 0; i < 10; i++) _bands[i] = match.first.gains[i];
+            });
+          }
+        }
+        setState(() {
+          if (res.params['bass'] is num) _bass = (res.params['bass'] as num).toDouble().clamp(0, 100);
+          if (res.params['treble'] is num) _treble = (res.params['treble'] as num).toDouble().clamp(0, 100);
+          if (res.params['virtualization'] is num) _virtualization = (res.params['virtualization'] as num).toDouble().clamp(0, 100);
+          if (res.params['rotation3d'] is num) _rotation3d = (res.params['rotation3d'] as num).toDouble().clamp(0, 100);
+          if (res.params['reverbMix'] is num) {
+            _reverbMix = (res.params['reverbMix'] as num).toDouble().clamp(0, 100);
+            _reverbEnabled = _reverbMix > 0;
+          }
+          if (res.params['soundBoost'] is bool) _soundBoost = res.params['soundBoost'] as bool;
+          if (res.params['soundOptimize'] is bool) _soundOptimize = res.params['soundOptimize'] as bool;
+        });
+        _applyAllDsp();
+        _scheduleSaveState();
+      case 'play_query':
+      case 'mood_mix':
+        final paths = (res.params['paths'] as List<dynamic>?)?.map((e) => e.toString()).toSet() ?? {};
+        final hits = paths.isNotEmpty
+            ? _visibleLibrary.where((t) => paths.contains(t['path'])).toList()
+            : _visibleLibrary.where((t) => (t['title'] as String? ?? '').toLowerCase().contains((res.params['query'] as String? ?? '').toLowerCase())).toList();
+        if (hits.isNotEmpty) {
+          _playQueueIndex(hits, 0, expandPlayer: true);
+        }
+        return hits;
+      case 'find_hybrid':
+        final paths = (res.params['paths'] as List<dynamic>?)?.map((e) => e.toString()).toSet() ?? {};
+        final q = res.params['query'] as String? ?? '';
+        final localHits = paths.isNotEmpty
+            ? _visibleLibrary.where((t) => paths.contains(t['path'])).toList()
+            : <Map<String, dynamic>>[];
+        final onlineHits = q.isNotEmpty ? await _searchOnlineForAi(q) : <Map<String, dynamic>>[];
+        return [...localHits, ...onlineHits];
+      case 'stream_query':
+        final q = res.params['query'] as String? ?? '';
+        if (q.isNotEmpty) {
+          return await _playOnlineFromAiQuery(q);
+        }
+    }
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> _searchOnlineForAi(String q) async {
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('searchOnlineMusic', {
+        'query': q,
+        'limit': 12,
+        'hl': _languageCode,
+        'region': _regionCode,
+      });
+      final items = (raw ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final ql = q.toLowerCase().trim();
+      final tokens = ql.split(RegExp(r'\s+')).where((t) => t.length >= 2).toList();
+      final wantsVariant = RegExp(r'\b(remix|cover|sped up|slowed|reverb|8d|nightcore|karaoke|instrumental|live)\b', caseSensitive: false).hasMatch(ql);
+      final variantRe = RegExp(r'\b(remix|cover|sped up|slowed|reverb|8d|nightcore|karaoke|instrumental|live|tribute)\b', caseSensitive: false);
+
+      int score(Map<String, dynamic> t) {
+        final title = (t['title'] as String? ?? '').toLowerCase();
+        final artist = (t['artist'] as String? ?? '').toLowerCase();
+        int s = 0;
+        if (title == ql) s += 50;
+        if (title.startsWith(ql)) s += 25;
+        if (title.contains(ql)) s += 16;
+        if (artist.contains(ql)) s += 12;
+        int matched = 0;
+        for (final tok in tokens) {
+          if (title.contains(tok) || artist.contains(tok)) matched++;
+        }
+        if (tokens.isNotEmpty && matched == tokens.length) s += 22;
+        if (!wantsVariant && (variantRe.hasMatch(title) || variantRe.hasMatch(artist))) {
+          s -= 45;
+        }
+        return s;
+      }
+
+      items.sort((a, b) => score(b).compareTo(score(a)));
+      final seen = <String>{};
+      final deduped = <Map<String, dynamic>>[];
+      for (final t in items) {
+        final key = '${(t['title'] as String? ?? '').toLowerCase().trim()}::${(t['artist'] as String? ?? '').toLowerCase().trim()}';
+        if (seen.add(key)) deduped.add(t);
+      }
+      return deduped.take(8).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _playOnlineFromAiQuery(String q) async {
+    final list = await _searchOnlineForAi(q);
+    if (list.isNotEmpty) {
+      _playQueueIndex(list, 0, expandPlayer: true);
+    }
+    return list;
+  }
+
+  void _openAudioInfoSheet() {
+    final cur = (_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex] : null;
+    if (cur != null) {
+      _openTrackInfoPopup(cur);
+      return;
+    }
+  }
+
+  void _openTrackInfoPopup(Map<String, dynamic> track) {
+    final path = track['path'] as String? ?? '';
+    final isOnline = path.startsWith('online://') ||
+        path.startsWith('audius://') ||
+        path.startsWith('saavn://') ||
+        path.startsWith('hifi://');
+    final ext = isOnline
+        ? (path.startsWith('saavn://') ? 'AAC 320k' : (path.startsWith('audius://') ? 'MP3 Stream' : 'Hi-Fi Stream'))
+        : (path.contains('.') ? path.split('.').last.toUpperCase() : 'AUDIO');
+    final durMs = (track['durationMs'] as num?)?.toInt() ?? 0;
+    final durSec = (durMs ~/ 1000).clamp(0, 999999);
+    final durStr = '${durSec ~/ 60}:${(durSec % 60).toString().padLeft(2, '0')}';
+    final title = track['title'] as String? ?? 'Unknown Track';
+    final artist = track['artist'] as String? ?? 'Unknown Artist';
+    final album = track['album'] as String? ?? 'Unknown Album';
+    final genre = (track['genre'] as String?)?.isNotEmpty == true ? track['genre'] as String : 'Music';
+    final cs = Theme.of(context).colorScheme;
+
+    showIosSpringDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(34),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(34),
+                gradient: RadialGradient(
+                  center: const Alignment(-0.5, -0.7),
+                  radius: 1.35,
+                  colors: [
+                    Color.alphaBlend(cs.primary.withValues(alpha: 0.24), const Color(0xDC14141D)),
+                    const Color(0xE6101018),
+                  ],
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      TrackArtThumbnail(
+                        path: (track['artUrl'] as String?)?.isNotEmpty == true ? track['artUrl'] as String : path,
+                        size: 74,
+                        radius: 20,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w800, letterSpacing: -0.3)),
+                            const SizedBox(height: 3),
+                            Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: cs.primary)),
+                            Text(album, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  _infoRow('Duration', durStr),
+                  _infoRow('Audio Format', ext),
+                  _infoRow('Genre', genre),
+                  if (_telemetry.sampleRate > 0)
+                    _infoRow('Sample Rate', '${(_telemetry.sampleRate / 1000).toStringAsFixed(1)} kHz'),
+                  _infoRow('Source', isOnline ? 'Online Stream' : 'Music Library'),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SubtleSpringTap(
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _editTagsDialog(track);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.09),
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            alignment: Alignment.center,
+                            child: const Text('Edit Tags', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: SubtleSpringTap(
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _moveToTrash(track);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            decoration: BoxDecoration(
+                              color: Colors.redAccent.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            alignment: Alignment.center,
+                            child: const Text('Move to Trash', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: Colors.redAccent)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _moveToTrash(Map<String, dynamic> track) {
+    final p = track['path'] as String?;
+    if (p == null || p.isEmpty) return;
+    if (_trash.any((e) => e['path'] == p)) return;
+    final wasCurrent = (_queueIndex >= 0 && _queueIndex < _queue.length && _queue[_queueIndex]['path'] == p);
+    setState(() {
+      _trash.insert(0, {
+        ...track,
+        'deletedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      _queue.removeWhere((e) => e['path'] == p);
+      if (wasCurrent) {
+        _engine.pause();
+        _telemetry.resetTrack();
+        _queueIndex = _queue.isEmpty ? -1 : _queueIndex.clamp(0, _queue.length - 1);
+      } else if (_queueIndex >= _queue.length) {
+        _queueIndex = _queue.length - 1;
+      }
+    });
+    _scheduleSaveState();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Moved "${track['title'] ?? 'Track'}" to Recently Deleted'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => _restoreFromTrash(track),
+        ),
+      ),
+    );
+  }
+
+  void _restoreFromTrash(Map<String, dynamic> track) {
+    final p = track['path'] as String?;
+    if (p == null) return;
+    setState(() {
+      _trash.removeWhere((e) => e['path'] == p);
+    });
+    _scheduleSaveState();
+  }
+
+  void _deleteForever(Map<String, dynamic> track) {
+    final p = track['path'] as String?;
+    if (p == null) return;
+    setState(() {
+      _trash.removeWhere((e) => e['path'] == p);
+      _library.removeWhere((e) => e['path'] == p);
+      _queue.removeWhere((e) => e['path'] == p);
+    });
+    _scheduleSaveState();
+  }
+
+  void _emptyTrash() {
+    final paths = _trashPaths;
+    setState(() {
+      _library.removeWhere((e) => paths.contains(e['path']));
+      _queue.removeWhere((e) => paths.contains(e['path']));
+      _trash.clear();
+    });
+    _scheduleSaveState();
   }
 
   Widget _infoRow(String k, String v) => Padding(
@@ -1591,7 +2238,9 @@ class _MelopiiShellState extends State<MelopiiShell>
           _scheduleSaveState();
         }
       case 'info':
-        _openAudioInfoSheet();
+        _openTrackInfoPopup(track);
+      case 'trash':
+        _moveToTrash(track);
       case 'edit_tags':
         _editTagsDialog(track);
       case 'goto_album':
@@ -1687,7 +2336,9 @@ class _MelopiiShellState extends State<MelopiiShell>
   }
 
   List<Map<String, dynamic>> get _visibleLibrary {
+    final trashed = _trashPaths;
     return _library.where((t) {
+      if (trashed.contains(t['path'])) return false;
       if (_ignoreShortTracks && ((t['durationMs'] as num?)?.toInt() ?? 0) < 10000) return false;
       final folder = t['folder'] as String? ?? '';
       if (_excludedFolders.contains(folder)) return false;
@@ -1709,9 +2360,12 @@ class _MelopiiShellState extends State<MelopiiShell>
     final cs = Theme.of(context).colorScheme;
     final currentTrack = (_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex] : null;
     final bottomPad = MediaQuery.of(context).padding.bottom;
-    final miniBottom = bottomPad + 58.0;
+    final dockBottom = (bottomPad - 6.0).clamp(2.0, 28.0);
+    final miniBottom = dockBottom + 72.0;
 
-    return PopScope(
+    return Directionality(
+      textDirection: MelopiiL10n.isRtl(_languageCode) ? TextDirection.rtl : TextDirection.ltr,
+      child: PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
@@ -1725,11 +2379,11 @@ class _MelopiiShellState extends State<MelopiiShell>
           _animateSheet(0.0);
           return;
         }
-        if (_tab != 0) {
-          _switchTab(0);
+        if (_tab != 2) {
+          _switchTab(2);
           return;
         }
-        if (_libraryKey.currentState?.handleBack() == true) {
+        if (_tab == 0 && _libraryKey.currentState?.handleBack() == true) {
           return;
         }
         SystemNavigator.pop();
@@ -1738,23 +2392,96 @@ class _MelopiiShellState extends State<MelopiiShell>
         extendBody: true,
         body: Stack(
           children: [
-            // 1. 3-Page Smooth View (Playlist, Equalizer, Settings)
-            Container(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0, -0.4),
-                  radius: 1.15,
-                  colors: [cs.primary.withValues(alpha: 0.12), SwTheme.canvas],
-                ),
+            // 1. Dynamic Album-Art Material Frost Background + 3-Page Smooth View
+            Positioned.fill(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 560),
+                switchInCurve: Curves.easeInOutCubic,
+                switchOutCurve: Curves.easeInOutCubic,
+                child: _cachedBlurBg != null
+                    ? Stack(
+                        key: ValueKey(_cachedBlurKey),
+                        fit: StackFit.expand,
+                        children: [
+                          RawImage(image: _cachedBlurBg, fit: BoxFit.cover),
+                          Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color.alphaBlend(cs.primary.withValues(alpha: 0.10), const Color(0xBD0D0D14)),
+                                  Color.alphaBlend(cs.secondary.withValues(alpha: 0.08), const Color(0xD80A0A11)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Container(
+                        key: const ValueKey('fallback_bg'),
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            center: const Alignment(0, -0.4),
+                            radius: 1.15,
+                            colors: [
+                              Color.alphaBlend(cs.primary.withValues(alpha: 0.16), SwTheme.canvas),
+                              SwTheme.canvas,
+                            ],
+                          ),
+                        ),
+                      ),
               ),
-              child: PageView(
-                controller: _pageCtrl,
-                physics: const BouncingScrollPhysics(),
-                onPageChanged: (i) => setState(() => _tab = i),
+            ),
+            GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: (_) {
+                if (_tabSlideCtrl.isAnimating) return;
+                setState(() {
+                  _isDraggingTabs = true;
+                  _dragProgress = 0.0;
+                });
+              },
+              onHorizontalDragUpdate: (d) {
+                if (!_isDraggingTabs) return;
+                final w = MediaQuery.sizeOf(context).width;
+                if (w <= 0) return;
+                final minP = _tab == 4 ? 0.0 : -1.0;
+                final maxP = _tab == 0 ? 0.0 : 1.0;
+                setState(() {
+                  _dragProgress = (_dragProgress + (d.primaryDelta ?? 0.0) / w).clamp(minP, maxP);
+                });
+              },
+              onHorizontalDragEnd: (d) {
+                if (!_isDraggingTabs) return;
+                final vx = d.primaryVelocity ?? 0.0;
+                int target = _tab;
+                if ((_dragProgress > 0.22 || vx > 320) && _tab > 0) {
+                  target = _tab - 1;
+                } else if ((_dragProgress < -0.22 || vx < -320) && _tab < 4) {
+                  target = _tab + 1;
+                }
+                if (target != _tab) {
+                  _switchTab(target, startProgress: _dragProgress.abs());
+                } else {
+                  setState(() {
+                    _isDraggingTabs = false;
+                    _dragProgress = 0.0;
+                  });
+                }
+              },
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  LibraryTab(
+                _fadeTabPage(0, LibraryTab(
                     key: _libraryKey,
+                    onOpenAi: _openMelopiiAi,
+                    onExecuteAiAction: _executeAiAction,
                     tracks: _visibleLibrary,
+                    trashTracks: _trash,
+                    onRestoreTrash: _restoreFromTrash,
+                    onDeleteForever: _deleteForever,
+                    onEmptyTrash: _emptyTrash,
                     queue: _queue,
                     playlists: _playlists,
                     ratings: _ratings,
@@ -1762,6 +2489,8 @@ class _MelopiiShellState extends State<MelopiiShell>
                     telemetry: _telemetry,
                     discMode: (_visEnabled && _visMode == VisMode.withAlbumArt) || _albumArtStyle == AlbumArtStyle.vinyl,
                     viewStyle: _libraryViewStyle,
+                    regionCode: _regionCode,
+                    languageCode: _languageCode,
                     onRescan: _scanLibrary,
                     onViewStyleChanged: (s) {
                       setState(() => _libraryViewStyle = s);
@@ -1826,8 +2555,9 @@ class _MelopiiShellState extends State<MelopiiShell>
                       setState(() => _playlists.removeWhere((p) => p['name'] == name));
                       _savePlaylists();
                     },
-                  ),
-                  EqTab(
+                  )),
+                  _fadeTabPage(1, EqTab(
+                    languageCode: _languageCode,
                     telemetry: _telemetry,
                     masterEnabled: _master,
                     presetName: _presetName,
@@ -1850,6 +2580,7 @@ class _MelopiiShellState extends State<MelopiiShell>
                     reverbEchoDecay: _reverbEchoDecay,
                     reverbMix: _reverbMix,
                     rotation3d: _rotation3d,
+                    distance3d: _distance3d,
                     pitchSemitones: _pitchSemitones,
                     loudness: _loudness,
                     soundBoost: _soundBoost,
@@ -2037,7 +2768,12 @@ class _MelopiiShellState extends State<MelopiiShell>
                     },
                     onRotation3dChanged: (v) {
                       setState(() => _rotation3d = v);
-                      _engine.setAdvancedFx(rotation3d: v, pitchSemitones: _pitchSemitones, loudness: _loudness);
+                      _engine.set3dAudio(speed: v, distance: _distance3d);
+                      _scheduleSaveState();
+                    },
+                    onDistance3dChanged: (v) {
+                      setState(() => _distance3d = v);
+                      _engine.set3dAudio(speed: _rotation3d, distance: v);
                       _scheduleSaveState();
                     },
                     onPitchChanged: (v) {
@@ -2075,9 +2811,93 @@ class _MelopiiShellState extends State<MelopiiShell>
                       _channel.invokeMethod('setMusicVolume', {'percent': v});
                     },
                     onOpenAutoEq: _openAutoEqSheet,
-                  ),
-                  SettingsTab(
+                    onSwipePrevTab: () => _switchTab(0),
+                    onSwipeNextTab: () => _switchTab(2),
+                  )),
+                  _fadeTabPage(2, HomeTab(
+                    key: _homeKey,
+                    localTracks: _visibleLibrary,
+                    playlists: _playlists,
+                    ratings: _ratings,
+                    currentPath: currentTrack?['path'] as String?,
+                    regionCode: _regionCode,
+                    languageCode: _languageCode,
+                    onOpenAi: _openMelopiiAi,
+                    onExecuteAiAction: _executeAiAction,
+                    onPlayQueue: (q, idx) => _playQueueIndex(q, idx, expandPlayer: true),
+                    onMorphOriginRect: (r) => _playerMorphOrigin = r,
+                    onSavePlaylist: (name, onlineTracks) {
+                      setState(() {
+                        _playlists.removeWhere((p) => p['name'] == name);
+                        _playlists.insert(0, {
+                          'name': name,
+                          'paths': onlineTracks.map((e) => e['path'] as String).toList(),
+                          'items': onlineTracks,
+                        });
+                      });
+                      _savePlaylists();
+                    },
+                    onDownloadPlaylist: (name, items) async {
+                      int count = 0;
+                      for (final t in items.take(10)) {
+                        final path = t['path'] as String? ?? '';
+                        final vid = t['videoId'] as String? ?? path.replaceFirst('online://', '');
+                        if (vid.isEmpty) continue;
+                        final saved = await _channel.invokeMethod<String>('downloadOnlineTrack', {
+                          'videoId': vid,
+                          'title': t['title'] ?? 'Track',
+                          'artist': t['artist'] ?? 'Melopii',
+                        });
+                        if (saved != null) count++;
+                      }
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Downloaded $count tracks from "$name" ♪')),
+                        );
+                        if (count > 0) _scanLibrary();
+                      }
+                    },
+                  )),
+                  _fadeTabPage(3, MelopiiAiTab(
+                    library: _visibleLibrary,
+                    regionCode: _regionCode,
+                    languageCode: _languageCode,
+                    bottomInset: currentTrack != null ? miniBottom + 78 : miniBottom + 4,
+                    currentPath: currentTrack?['path'] as String?,
+                    onExecuteAction: _executeAiAction,
+                    onPlayTracks: (tracks, idx) => _playQueueIndex(tracks, idx, expandPlayer: true),
+                    onSaveAiPrefs: _scheduleSaveState,
+                  )),
+                  _fadeTabPage(4, SettingsTab(
+                    key: _settingsKey,
                     globalDsp: _globalDsp,
+                    themeStyle: _themeStyle,
+                    onThemeStyleChanged: (s) {
+                      setState(() => _themeStyle = s);
+                      widget.onArtChanged(_albumArt, _dynamicColors, _customAccentArgb, s);
+                      _scheduleSaveState();
+                    },
+                    telemetry: _telemetry,
+                    onAlbumCornerRadiusChanged: (r) {
+                      setState(() => _albumCornerRadius = r);
+                      _scheduleSaveState();
+                    },
+                    notificationsEnabled: _notificationsEnabled,
+                    onNotificationsEnabledChanged: (v) {
+                      setState(() => _notificationsEnabled = v);
+                      _scheduleSaveState();
+                      if (!v) {
+                        _channel.invokeMethod('stopMediaService');
+                      } else if (_queueIndex >= 0 && _queueIndex < _queue.length) {
+                        _updateNotification(_queue[_queueIndex], _telemetry.isPlaying);
+                      }
+                    },
+                    picksNotificationsEnabled: _picksNotificationsEnabled,
+                    onPicksNotificationsChanged: (v) {
+                      setState(() => _picksNotificationsEnabled = v);
+                      _scheduleSaveState();
+                    },
+                    onTriggerPickNotification: _triggerPickNotification,
                     globalMediaFxMode: _globalMediaFxMode,
                     callBooster: _callBooster,
                     ringtoneBooster: _ringtoneBooster,
@@ -2301,6 +3121,33 @@ class _MelopiiShellState extends State<MelopiiShell>
                       _scheduleSaveState();
                     },
                     onAlbumCornerChanged: (v) => setState(() => _albumCornerRadius = v),
+                    languageCode: _languageCode,
+                    regionCode: _regionCode,
+                    onOpenAi: _openMelopiiAi,
+                    appIconVariant: _appIconVariant,
+                    onAppIconVariantChanged: (v) {
+                      setState(() => _appIconVariant = v);
+                      _channel.invokeMethod('setAppIconVariant', {'variant': v});
+                      _scheduleSaveState();
+                    },
+                    onLanguageChanged: (c) {
+                      setState(() => _languageCode = c);
+                      _scheduleSaveState();
+                    },
+                    onRegionChanged: (r) {
+                      setState(() => _regionCode = r);
+                      _scheduleSaveState();
+                    },
+                    showSeekButtons: _showSeekButtons,
+                    playerControlStyle: _playerControlStyle,
+                    onShowSeekButtonsChanged: (v) {
+                      setState(() => _showSeekButtons = v);
+                      _scheduleSaveState();
+                    },
+                    onPlayerControlStyleChanged: (s) {
+                      setState(() => _playerControlStyle = s);
+                      _scheduleSaveState();
+                    },
                     onSeekbarStyleChanged: (s) {
                       setState(() => _seekbarStyle = s);
                       _scheduleSaveState();
@@ -2361,7 +3208,7 @@ class _MelopiiShellState extends State<MelopiiShell>
                       _engine.setTempo(1.0);
                       widget.onArtChanged(_albumArt, true);
                     },
-                  ),
+                  )),
                 ],
               ),
             ),
@@ -2374,27 +3221,40 @@ class _MelopiiShellState extends State<MelopiiShell>
                 return Positioned(
                   left: 0,
                   right: 0,
-                  bottom: -(p * (58.0 + bottomPad + 16.0)),
+                  bottom: -(p * (74.0 + bottomPad + 16.0)),
                   child: Opacity(
                     opacity: (1.0 - p * 2.4).clamp(0.0, 1.0),
                     child: IgnorePointer(ignoring: p > 0.3, child: child),
                   ),
                 );
               },
-              child: Container(
-                height: 64.0 + bottomPad,
-                padding: EdgeInsets.only(bottom: bottomPad),
-                decoration: BoxDecoration(
-                  color: const Color(0xF50E0E14),
-                  border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.07), width: 0.6)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _dockItem(0, Icons.library_music_rounded, 'Library', cs, key: _guideDockLibKey),
-                    _dockItem(1, Icons.equalizer_rounded, 'Equalizer', cs, key: _guideDockEqKey),
-                    _dockItem(2, Icons.tune_rounded, 'Settings', cs, key: _guideDockSetKey),
-                  ],
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(12, 0, 12, dockBottom),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      height: 64.0,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).brightness == Brightness.light
+                            ? const Color(0xDCFFFFFF)
+                            : Color.alphaBlend(cs.primary.withValues(alpha: 0.12), const Color(0xDC141320)),
+                        borderRadius: BorderRadius.circular(28),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          _dockItem(0, Icons.library_music_rounded, 'Library', cs, key: _guideDockLibKey),
+                          _dockItem(1, Icons.equalizer_rounded, 'EQ', cs, key: _guideDockEqKey),
+                          _dockItem(2, Icons.home_rounded, 'Home', cs),
+                          _dockItem(3, Icons.pets_rounded, 'Pii-Pii', cs),
+                          _dockItem(4, Icons.tune_rounded, 'Settings', cs, key: _guideDockSetKey),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2436,6 +3296,14 @@ class _MelopiiShellState extends State<MelopiiShell>
                 rating: _ratings[currentTrack?['path']] ?? 0,
                 albumCornerRadius: _albumCornerRadius,
                 sleepMinutesRemaining: _sleepMinutesRemaining,
+                showSeekButtons: _showSeekButtons,
+                playerControlStyle: _playerControlStyle,
+                isLoading: _onlineLoading,
+                onSeekRelative: (deltaMs) {
+                  final dur = _telemetry.durationMs;
+                  final target = (_telemetry.positionMs + deltaMs).clamp(0, dur > 0 ? dur : 1 << 30);
+                  _engine.seekMs(target);
+                },
                 onDragUpdate: (delta) {
                   if (delta < 0 && _sheetCtrl.value > 0.92 && _playerMorphOrigin == null) {
                     _libraryKey.currentState?.restorePlaybackSource();
@@ -2532,7 +3400,7 @@ class _MelopiiShellState extends State<MelopiiShell>
             if (_showFirstGuide)
               _buildFirstUseGuide(cs),
 
-            // Cute Melopii Intro Loading Splash
+            // Cute Melopii Squishy Jelly Intro Loading Splash
             Positioned.fill(
               child: IgnorePointer(
                 ignoring: !_showIntro,
@@ -2540,265 +3408,319 @@ class _MelopiiShellState extends State<MelopiiShell>
                   duration: const Duration(milliseconds: 420),
                   curve: Curves.easeOutCubic,
                   opacity: _showIntro ? 1.0 : 0.0,
-                  child: Container(
-                    color: const Color(0xFF0A0A12),
-                    alignment: Alignment.center,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TweenAnimationBuilder<double>(
-                          tween: Tween(begin: 0.72, end: 1.0),
-                          duration: const Duration(milliseconds: 700),
-                          curve: Curves.easeOutBack,
-                          builder: (_, s, child) => Transform.scale(scale: s, child: child),
-                          child: Container(
-                            width: 92,
-                            height: 92,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: RadialGradient(
-                                colors: [cs.primary.withValues(alpha: 0.45), cs.secondary.withValues(alpha: 0.14)],
-                              ),
-                              boxShadow: [
-                                BoxShadow(color: cs.primary.withValues(alpha: 0.35), blurRadius: 36),
-                              ],
-                            ),
-                            child: Icon(Icons.music_note_rounded, size: 46, color: cs.primary),
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        Text(
-                          'Melopii',
-                          style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700, letterSpacing: -0.5, color: cs.primary),
-                        ),
-                        const SizedBox(height: 6),
-                        const Text('Warming up audio engine...', style: TextStyle(fontSize: 12.5, color: SwTheme.textSecondary)),
-                      ],
-                    ),
-                  ),
+                  child: _SquishyJellySplash(primary: cs.primary, secondary: cs.secondary),
                 ),
               ),
             ),
           ],
         ),
       ),
-    );
-  }
-
-  Widget _dockItem(int index, IconData icon, String label, ColorScheme cs, {Key? key}) {
-    final active = _tab == index;
-    return GestureDetector(
-      key: key,
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _switchTab(index),
-      child: SizedBox(
-        width: 96,
-        height: 62,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              padding: EdgeInsets.symmetric(horizontal: active ? 18 : 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: active ? cs.primary.withValues(alpha: 0.16) : Colors.transparent,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Icon(
-                icon,
-                size: active ? 28 : 26,
-                color: active ? cs.primary : SwTheme.textMuted,
-                shadows: active ? [Shadow(color: cs.primary.withValues(alpha: 0.40), blurRadius: 10)] : null,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                color: active ? cs.primary : SwTheme.textMuted,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
 
-  Rect? _rectForKey(GlobalKey k) {
-    final ctx = k.currentContext;
-    if (ctx == null) return null;
-    final box = ctx.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize || !box.attached) return null;
-    return box.localToGlobal(Offset.zero) & box.size;
+  Widget _dockItem(
+    int index,
+    IconData icon,
+    String label,
+    ColorScheme cs, {
+    Key? key,
+    Widget Function(bool active)? customIcon,
+  }) {
+    final active = _tab == index;
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final inactiveColor = isLight ? const Color(0x70161622) : const Color(0x75FFFFFF);
+    final activeColor = isLight ? cs.primary : Colors.white;
+    return Expanded(
+      child: GestureDetector(
+        key: key,
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _switchTab(index),
+        child: SizedBox(
+          height: 64,
+          child: Center(
+            child: customIcon != null
+                ? customIcon(active)
+                : AnimatedScale(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    scale: active ? 1.12 : 1.0,
+                    child: Icon(
+                      icon,
+                      size: 27,
+                      color: active ? activeColor : inactiveColor,
+                      shadows: active
+                          ? [Shadow(color: cs.primary.withValues(alpha: 0.55), blurRadius: 12)]
+                          : null,
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildFirstUseGuide(ColorScheme cs) {
     final size = MediaQuery.of(context).size;
     final topPad = MediaQuery.of(context).padding.top;
-    final libRect = _rectForKey(_guideDockLibKey);
-    final eqRect = _rectForKey(_guideDockEqKey);
-    final setRect = _rectForKey(_guideDockSetKey);
-    final headerRect = Rect.fromLTWH(16, topPad + 8, size.width - 32, 64);
+    final bottomPad = MediaQuery.of(context).padding.bottom;
+    final key = _activeGuideKey ?? (_sheetCtrl.value > 0.7 ? 'player' : switch (_tab) { 1 => 'eq', 2 => 'ai', 3 => 'settings', _ => 'library' });
 
-    final steps = <(Rect, String, String)>[
-      (
-        headerRect,
-        'Library, Online & Spotify',
-        'Browse local folders, stream Online Music feeds, or import any public Spotify playlist from the Library list.',
-      ),
-      (
-        libRect ?? Rect.fromLTWH(20, size.height - 90, 100, 56),
-        'Tap to Play & Morph',
-        'Tap any song to morph directly into the Full Player. Swipe down anywhere on the player to return to the active playlist.',
-      ),
-      (
-        eqRect ?? Rect.fromLTWH(size.width / 2 - 50, size.height - 90, 100, 56),
-        'Dual-Tab EQ & Decks',
-        'Tune 10-Band, 15-Band, or Parametric EQ plus Virtualizer, 6-Knob Reverb, 3D Rotation, Pitch, and Sound Boost.',
-      ),
-      (
-        setRect ?? Rect.fromLTWH(size.width - 120, size.height - 90, 100, 56),
-        'Smart Source, Device FX & Widgets',
-        'Customize Liquid/Frost/Material You home widgets, global Device FX, and per-app Smart EQ profiles.',
-      ),
-    ];
+    // Targeted callout pills: (topY or null, bottomY or null, text, align)
+    final List<(double?, double?, String, Alignment)> callouts = switch (key) {
+      'eq' => [
+          (topPad + 54, null, 'Tap Advanced or swipe left/right for Decks', Alignment.centerRight),
+          (topPad + 118, null, 'Tap Presets pill inside the EQ visualizer', Alignment.centerLeft),
+          (null, bottomPad + 148, 'Every deck has its own Reset & Power toggle', Alignment.center),
+        ],
+      'ai' => [
+          (topPad + 64, null, 'Tap Tune icon for Gemini, Groq & System AI', Alignment.centerRight),
+          (null, bottomPad + 148, 'Ask Melopii AI to play, stream, mix or tune EQ', Alignment.center),
+        ],
+      'settings' => [
+          (topPad + 66, null, 'Device FX & Smart Source per-app profiles', Alignment.center),
+          (topPad + 230, null, 'Permissions & Live Home Widget Engine', Alignment.center),
+        ],
+      'player' => [
+          (topPad + 56, null, 'Swipe visualizer pill left/right to switch presets', Alignment.center),
+          (size.height * 0.44, null, 'Swipe up for Lyrics • Tap 3-dot for Actions', Alignment.center),
+          (null, bottomPad + 128, 'Swipe down anywhere to minimize to playlist', Alignment.center),
+        ],
+      _ => [
+          (topPad + 58, null, 'Tap Search, View Style, or Sort on top bar', Alignment.centerRight),
+          (size.height * 0.36, null, 'Tap to play • Long-press to multi-select', Alignment.centerLeft),
+          (null, bottomPad + 92, 'Switch Library, Equalizer & Settings', Alignment.center),
+        ],
+    };
 
-    final idx = _guideStep.clamp(0, steps.length - 1);
-    final (targetRect, title, desc) = steps[idx];
-    final showBelow = targetRect.center.dy < size.height * 0.45;
+    void dismiss() {
+      setState(() {
+        _seenGuides.add(key);
+        _showFirstGuide = false;
+        _activeGuideKey = null;
+      });
+      _scheduleSaveState();
+    }
+
+    Widget featheredPill(String text) {
+      return ShaderMask(
+        shaderCallback: (rect) => const LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+          stops: [0.0, 0.08, 0.92, 1.0],
+        ).createShader(rect),
+        blendMode: BlendMode.dstIn,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(24),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Color.alphaBlend(cs.primary.withValues(alpha: 0.22), const Color(0xB8141422)),
+                    const Color(0xB8141422),
+                  ],
+                ),
+              ),
+              child: Text(
+                text,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  letterSpacing: -0.1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Positioned.fill(
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              onTap: () {
-                if (_guideStep + 1 < steps.length) {
-                  setState(() => _guideStep++);
-                } else {
-                  setState(() {
-                    _showFirstGuide = false;
-                    _firstGuideShown = true;
-                  });
-                  _scheduleSaveState();
-                }
-              },
-              child: CustomPaint(
-                painter: _SpotlightHolePainter(
-                  target: targetRect.inflate(6),
-                  glowColor: cs.primary,
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 22,
-            right: 22,
-            top: showBelow ? (targetRect.bottom + 18) : null,
-            bottom: showBelow ? null : (size.height - targetRect.top + 18),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(24),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                child: Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: const Color(0xCC14141E),
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: dismiss,
+        child: Container(
+          color: Colors.black.withValues(alpha: 0.56),
+          child: Stack(
+            children: [
+              for (final (topY, botY, label, align) in callouts)
+                Positioned(
+                  left: 18,
+                  right: 18,
+                  top: topY,
+                  bottom: botY,
+                  child: Align(
+                    alignment: align,
+                    child: featheredPill(label),
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.auto_awesome_rounded, color: cs.primary, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
-                          Text('${idx + 1}/${steps.length}', style: const TextStyle(fontSize: 12, color: SwTheme.textMuted)),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(desc, style: const TextStyle(fontSize: 13, height: 1.45, color: SwTheme.textSecondary)),
-                      const SizedBox(height: 14),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: () {
-                              setState(() {
-                                _showFirstGuide = false;
-                                _firstGuideShown = true;
-                              });
-                              _scheduleSaveState();
-                            },
-                            child: const Text('Skip'),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                            onPressed: () {
-                              if (_guideStep + 1 < steps.length) {
-                                setState(() => _guideStep++);
-                              } else {
-                                setState(() {
-                                  _showFirstGuide = false;
-                                  _firstGuideShown = true;
-                                });
-                                _scheduleSaveState();
-                              }
-                            },
-                            child: Text(_guideStep + 1 < steps.length ? 'Next' : 'Got it'),
-                          ),
-                        ],
-                      ),
-                    ],
+                ),
+              Positioned(
+                top: topPad + 12,
+                right: 14,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: dismiss,
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 28,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _SpotlightHolePainter extends CustomPainter {
-  final Rect target;
-  final Color glowColor;
+class _SquishyJellySplash extends StatefulWidget {
+  final Color primary;
+  final Color secondary;
 
-  _SpotlightHolePainter({required this.target, required this.glowColor});
+  const _SquishyJellySplash({required this.primary, required this.secondary});
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final full = Path()..addRect(Offset.zero & size);
-    final holeR = RRect.fromRectAndRadius(target, const Radius.circular(22));
-    final hole = Path()..addRRect(holeR);
-    final scrim = Path.combine(PathOperation.difference, full, hole);
+  State<_SquishyJellySplash> createState() => _SquishyJellySplashState();
+}
 
-    canvas.drawPath(scrim, Paint()..color = Colors.black.withValues(alpha: 0.72));
-    canvas.drawRRect(
-      holeR,
-      Paint()
-        ..color = glowColor.withValues(alpha: 0.55)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
-    canvas.drawRRect(
-      holeR,
-      Paint()
-        ..color = glowColor.withValues(alpha: 0.85)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4,
-    );
+class _SquishyJellySplashState extends State<_SquishyJellySplash>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1450),
+    )..forward();
   }
 
   @override
-  bool shouldRepaint(covariant _SpotlightHolePainter old) =>
-      old.target != target || old.glowColor != glowColor;
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF33146E),
+            Color(0xFF1E0B47),
+            Color(0xFF0E0620),
+          ],
+        ),
+      ),
+      alignment: Alignment.center,
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (_, _) {
+          final v = _ctrl.value;
+          // Phase 1 (0.0..0.44): Cat mascot pops in cleanly
+          // Phase 2 (0.42..0.72): Cat morphs into M-icon
+          // Phase 3 (0.60..1.00): "melopii" cute fluffy bold title reveals underneath
+          final catIn = Curves.easeOutBack.transform((v / 0.36).clamp(0.0, 1.0));
+          final morphT = Curves.easeInOutCubic.transform(((v - 0.40) / 0.30).clamp(0.0, 1.0));
+          final titleT = Curves.easeOutCubic.transform(((v - 0.58) / 0.34).clamp(0.0, 1.0));
+
+          final catOpacity = (1.0 - morphT).clamp(0.0, 1.0);
+          final catScale = catIn * (1.0 - morphT * 0.38);
+          final iconOpacity = morphT.clamp(0.0, 1.0);
+          final iconScale = 0.62 + 0.38 * Curves.easeOutBack.transform(morphT);
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 132,
+                height: 132,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      width: 120,
+                      height: 120,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            const Color(0xFFB388FF).withValues(alpha: 0.34),
+                            Colors.transparent,
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (catOpacity > 0.01)
+                      Opacity(
+                        opacity: catOpacity,
+                        child: Transform.scale(
+                          scale: catScale,
+                          child: Image.asset(
+                            'assets/melopii_agent.png',
+                            width: 108,
+                            height: 108,
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.high,
+                          ),
+                        ),
+                      ),
+                    if (iconOpacity > 0.01)
+                      Opacity(
+                        opacity: iconOpacity,
+                        child: Transform.scale(
+                          scale: iconScale,
+                          child: Image.asset(
+                            'assets/ic_tile_melopii.png',
+                            width: 88,
+                            height: 88,
+                            color: Colors.white,
+                            colorBlendMode: BlendMode.srcIn,
+                            filterQuality: FilterQuality.high,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Opacity(
+                opacity: titleT,
+                child: Transform.translate(
+                  offset: Offset(0, (1.0 - titleT) * 14.0),
+                  child: const Text(
+                    'melopii',
+                    style: TextStyle(
+                      fontSize: 36,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.9,
+                      color: Colors.white,
+                      shadows: [
+                        Shadow(color: Color(0x88B388FF), blurRadius: 22),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }

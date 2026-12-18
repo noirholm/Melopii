@@ -26,7 +26,7 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         for (id in appWidgetIds) {
-            appWidgetManager.updateAppWidget(id, buildRemoteViews(context, layoutRes, hasPrev, hasProgress))
+            appWidgetManager.updateAppWidget(id, buildRemoteViews(context, id, layoutRes, hasPrev, hasProgress))
         }
     }
 
@@ -41,29 +41,54 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             showArt: Boolean,
             showProgress: Boolean,
             showControls: Boolean,
-            accentArgb: Int = 0xFFC5C0FF.toInt()
+            accentArgb: Int = 0xFFC5C0FF.toInt(),
+            artStyle: String = "rounded",
+            titleSize: String = "medium",
+            showArtist: Boolean = true,
+            showPrevNext: Boolean = true
         ) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString("style", style)
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val ed = prefs.edit()
+            for (k in prefs.all.keys) {
+                if (k.contains("_")) ed.remove(k)
+            }
+            ed.putString("style", style)
                 .putFloat("corner", cornerRadius.toFloat())
                 .putFloat("opacity", opacity.toFloat())
                 .putBoolean("showArt", showArt)
                 .putBoolean("showProgress", showProgress)
                 .putBoolean("showControls", showControls)
                 .putInt("accent", accentArgb)
+                .putString("artStyle", artStyle)
+                .putString("titleSize", titleSize)
+                .putBoolean("showArtist", showArtist)
+                .putBoolean("showPrevNext", showPrevNext)
                 .apply()
             updateAll(context)
         }
 
-        fun updatePlaybackState(context: Context, title: String, artist: String, playing: Boolean, path: String?, progressPct: Int = 35) {
+        fun updatePlaybackState(context: Context, title: String, artist: String, playing: Boolean, path: String?, progressPct: Int = 35, artUrl: String? = null) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("title", title)
                 .putString("artist", artist)
                 .putBoolean("playing", playing)
                 .putString("path", path)
+                .putString("artUrl", artUrl)
                 .putInt("progress", progressPct.coerceIn(0, 100))
                 .apply()
             updateAll(context)
+        }
+
+        fun updateWidgetById(context: Context, appWidgetId: Int) {
+            val mgr = AppWidgetManager.getInstance(context)
+            val info = mgr.getAppWidgetInfo(appWidgetId) ?: return
+            val clsName = info.provider.className
+            val (layout, hasPrev, hasProgress) = when {
+                clsName.endsWith("MelopiiCompactWidgetProvider") -> Triple(R.layout.widget_compact_4x1, false, false)
+                clsName.endsWith("MelopiiSquareWidgetProvider") -> Triple(R.layout.widget_square_2x2, true, false)
+                else -> Triple(R.layout.widget_classic_4x2, true, true)
+            }
+            mgr.updateAppWidget(appWidgetId, buildRemoteViews(context, appWidgetId, layout, hasPrev, hasProgress))
         }
 
         fun updateAll(context: Context) {
@@ -75,9 +100,9 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             )
             for ((cls, layout, flags) in providers) {
                 val ids = mgr.getAppWidgetIds(ComponentName(context, cls))
-                if (ids.isNotEmpty()) {
-                    val views = buildRemoteViews(context, layout, flags.first, flags.second)
-                    mgr.updateAppWidget(ids, views)
+                for (id in ids) {
+                    val views = buildRemoteViews(context, id, layout, flags.first, flags.second)
+                    mgr.updateAppWidget(id, views)
                 }
             }
         }
@@ -94,40 +119,51 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
 
             when (style) {
                 "liquid" -> {
-                    val c1 = Color.argb((alpha * 0.42f).toInt(), 255, 255, 255)
-                    val c2 = Color.argb((alpha * 0.34f).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
-                    val c3 = Color.argb((alpha * 0.38f).toInt(), 140, 209, 230)
-                    fill.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(c1, c2, c3), null, Shader.TileMode.CLAMP)
+                    // HyperOS-style Liquid Glass: translucent specular sweep + directional rim refraction
+                    val c1 = Color.argb((alpha * 0.48f).toInt(), 255, 255, 255)
+                    val c2 = Color.argb((alpha * 0.36f).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
+                    val c3 = Color.argb((alpha * 0.30f).toInt(), 140, 209, 230)
+                    val c4 = Color.argb((alpha * 0.22f).toInt(), 255, 255, 255)
+                    fill.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(c1, c2, c3, c4), null, Shader.TileMode.CLAMP)
                     canvas.drawRoundRect(rect, rad, rad, fill)
-                    val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val specRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 3f
-                        color = Color.argb(145, 255, 255, 255)
+                        strokeWidth = 3.2f
+                        shader = LinearGradient(
+                            0f, 0f, w.toFloat(), h.toFloat(),
+                            intArrayOf(Color.argb(210, 255, 255, 255), Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent)), Color.argb(165, 255, 255, 255)),
+                            null, Shader.TileMode.CLAMP
+                        )
                     }
-                    canvas.drawRoundRect(rect, rad, rad, rim)
+                    canvas.drawRoundRect(rect, rad, rad, specRim)
                 }
                 "material_you" -> {
-                    val r = (Color.red(accent) * 0.32f + 20f).toInt().coerceIn(0, 255)
-                    val g = (Color.green(accent) * 0.32f + 20f).toInt().coerceIn(0, 255)
-                    val b = (Color.blue(accent) * 0.32f + 28f).toInt().coerceIn(0, 255)
-                    val c1 = Color.argb((alpha * 0.92f).toInt(), r, g, b)
-                    val c2 = Color.argb((alpha * 0.95f).toInt(), 18, 18, 28)
+                    val r = (Color.red(accent) * 0.38f + 22f).toInt().coerceIn(0, 255)
+                    val g = (Color.green(accent) * 0.38f + 22f).toInt().coerceIn(0, 255)
+                    val b = (Color.blue(accent) * 0.38f + 30f).toInt().coerceIn(0, 255)
+                    val c1 = Color.argb((alpha * 0.94f).toInt(), r, g, b)
+                    val c2 = Color.argb((alpha * 0.96f).toInt(), 18, 18, 28)
                     fill.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), c1, c2, Shader.TileMode.CLAMP)
                     canvas.drawRoundRect(rect, rad, rad, fill)
                     val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 2f
-                        color = Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent))
+                        strokeWidth = 2.2f
+                        color = Color.argb(115, Color.red(accent), Color.green(accent), Color.blue(accent))
                     }
                     canvas.drawRoundRect(rect, rad, rad, rim)
                 }
                 else -> {
-                    fill.color = Color.argb((alpha * 0.84f).toInt(), 21, 21, 32)
+                    fill.shader = LinearGradient(
+                        0f, 0f, 0f, h.toFloat(),
+                        Color.argb((alpha * 0.86f).toInt(), 30, 30, 46),
+                        Color.argb((alpha * 0.92f).toInt(), 18, 18, 28),
+                        Shader.TileMode.CLAMP
+                    )
                     canvas.drawRoundRect(rect, rad, rad, fill)
                     val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 2f
-                        color = Color.argb(55, 255, 255, 255)
+                        strokeWidth = 2.2f
+                        color = Color.argb(72, 255, 255, 255)
                     }
                     canvas.drawRoundRect(rect, rad, rad, rim)
                 }
@@ -135,36 +171,51 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             return bmp
         }
 
-        private fun buildRemoteViews(context: Context, layoutRes: Int, hasPrev: Boolean, hasProgress: Boolean): RemoteViews {
+        private fun buildRemoteViews(context: Context, appWidgetId: Int, layoutRes: Int, hasPrev: Boolean, hasProgress: Boolean): RemoteViews {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val style = prefs.getString("style", "frost") ?: "frost"
-            val corner = prefs.getFloat("corner", 26f)
-            val opacity = prefs.getFloat("opacity", 0.85f)
-            val accent = prefs.getInt("accent", 0xFFC5C0FF.toInt())
-            val showArt = prefs.getBoolean("showArt", true)
-            val showProgress = prefs.getBoolean("showProgress", true)
-            val showControls = prefs.getBoolean("showControls", true)
+            val style = prefs.getString("style_$appWidgetId", prefs.getString("style", "frost")) ?: "frost"
+            val corner = prefs.getFloat("corner_$appWidgetId", prefs.getFloat("corner", 28f))
+            val opacity = prefs.getFloat("opacity_$appWidgetId", prefs.getFloat("opacity", 0.85f))
+            val accent = prefs.getInt("accent_$appWidgetId", prefs.getInt("accent", 0xFFC5C0FF.toInt()))
+            val showArt = prefs.getBoolean("showArt_$appWidgetId", prefs.getBoolean("showArt", true))
+            val showProgress = prefs.getBoolean("showProgress_$appWidgetId", prefs.getBoolean("showProgress", true))
+            val showControls = prefs.getBoolean("showControls_$appWidgetId", prefs.getBoolean("showControls", true))
+            val artStyle = prefs.getString("artStyle_$appWidgetId", prefs.getString("artStyle", "rounded")) ?: "rounded"
+            val titleSize = prefs.getString("titleSize_$appWidgetId", prefs.getString("titleSize", "medium")) ?: "medium"
+            val showArtist = prefs.getBoolean("showArtist_$appWidgetId", prefs.getBoolean("showArtist", true))
+            val showPrevNext = prefs.getBoolean("showPrevNext_$appWidgetId", prefs.getBoolean("showPrevNext", true))
             val title = prefs.getString("title", "Melopii") ?: "Melopii"
             val artist = prefs.getString("artist", "Tap to play music") ?: "Tap to play music"
             val playing = prefs.getBoolean("playing", false)
             val path = prefs.getString("path", null)
+            val artUrl = prefs.getString("artUrl", null)
             val progress = prefs.getInt("progress", 0)
 
             val views = RemoteViews(context.packageName, layoutRes)
             views.setImageViewBitmap(R.id.widget_bg_img, renderDynamicBackground(style, corner, opacity, accent))
             views.setTextViewText(R.id.widget_title, title)
+            views.setTextViewTextSize(
+                R.id.widget_title,
+                android.util.TypedValue.COMPLEX_UNIT_SP,
+                when (titleSize) { "small" -> 13.5f; "large" -> 18f; else -> 16f }
+            )
             views.setTextViewText(R.id.widget_artist, artist)
+            views.setViewVisibility(R.id.widget_artist, if (showArtist) View.VISIBLE else View.GONE)
             views.setImageViewResource(R.id.widget_play_pause, if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
 
             views.setViewVisibility(R.id.widget_art, if (showArt) View.VISIBLE else View.GONE)
             views.setViewVisibility(R.id.widget_controls, if (showControls) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_next, if (showPrevNext) View.VISIBLE else View.GONE)
+            if (hasPrev) {
+                views.setViewVisibility(R.id.widget_prev, if (showPrevNext) View.VISIBLE else View.GONE)
+            }
             if (hasProgress) {
                 views.setViewVisibility(R.id.widget_progress, if (showProgress) View.VISIBLE else View.GONE)
                 views.setProgressBar(R.id.widget_progress, 100, progress, false)
             }
 
             if (showArt) {
-                val bmp = loadRoundedArt(path)
+                val bmp = loadRoundedArt(context, path, artUrl, artStyle)
                 if (bmp != null) {
                     views.setImageViewBitmap(R.id.widget_art, bmp)
                 } else {
@@ -183,6 +234,18 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             if (hasPrev) {
                 views.setOnClickPendingIntent(R.id.widget_prev, mediaActionPending(context, "prev", 103))
             }
+            val cfgIntent = Intent(context, MainActivity::class.java).apply {
+                putExtra("open_widget_studio", true)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val cfgPending = PendingIntent.getActivity(
+                context,
+                200 + appWidgetId,
+                cfgIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_config, cfgPending)
             return views
         }
 
@@ -194,28 +257,71 @@ open class BaseMelopiiWidgetProvider(private val layoutRes: Int, private val has
             return PendingIntent.getBroadcast(context, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
 
-        private fun loadRoundedArt(path: String?): Bitmap? {
-            if (path.isNullOrBlank() || path.startsWith("online://")) return null
-            val mmr = MediaMetadataRetriever()
-            return try {
-                mmr.setDataSource(path)
-                val bytes = mmr.embeddedPicture ?: return null
-                val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-                val size = 160
-                val scaled = Bitmap.createScaledBitmap(raw, size, size, true)
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-                val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
-                canvas.drawRoundRect(rect, 28f, 28f, paint)
-                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-                canvas.drawBitmap(scaled, 0f, 0f, paint)
-                out
-            } catch (_: Exception) {
-                null
-            } finally {
-                try { mmr.release() } catch (_: Exception) {}
+        private fun loadRoundedArt(context: Context, path: String?, artUrl: String?, artStyle: String = "rounded"): Bitmap? {
+            var raw: Bitmap? = null
+            if (!path.isNullOrBlank()) {
+                val customFile = java.io.File(java.io.File(context.filesDir, "custom_covers"), "${path.hashCode()}.jpg")
+                if (customFile.exists()) {
+                    raw = runCatching { BitmapFactory.decodeFile(customFile.absolutePath) }.getOrNull()
+                }
             }
+            if (raw == null && !artUrl.isNullOrBlank()) {
+                val cacheFile = java.io.File(java.io.File(context.filesDir, "online_art_cache"), "${artUrl.hashCode()}.jpg")
+                if (cacheFile.exists()) {
+                    raw = runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()
+                } else if (artUrl.startsWith("http")) {
+                    Thread {
+                        runCatching {
+                            val dir = java.io.File(context.filesDir, "online_art_cache").apply { if (!exists()) mkdirs() }
+                            val f = java.io.File(dir, "${artUrl.hashCode()}.jpg")
+                            val conn = (java.net.URL(artUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                connectTimeout = 5000
+                                readTimeout = 6000
+                            }
+                            if (conn.responseCode == 200) {
+                                val bytes = conn.inputStream.use { it.readBytes() }
+                                if (bytes.isNotEmpty()) {
+                                    f.writeBytes(bytes)
+                                    updateAll(context)
+                                }
+                            }
+                            conn.disconnect()
+                        }
+                    }.start()
+                }
+            }
+            if (raw == null && !path.isNullOrBlank() && !path.startsWith("online://") && !path.startsWith("http")) {
+                val mmr = MediaMetadataRetriever()
+                raw = try {
+                    mmr.setDataSource(path)
+                    val bytes = mmr.embeddedPicture
+                    if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                }
+            }
+            if (raw == null) return null
+            val size = 160
+            val scaled = Bitmap.createScaledBitmap(raw, size, size, true)
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
+            val rad = when (artStyle) {
+                "disc", "circle" -> size / 2f
+                "square" -> 10f
+                else -> 28f
+            }
+            canvas.drawRoundRect(rect, rad, rad, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(scaled, 0f, 0f, paint)
+            if (artStyle == "disc") {
+                val hole = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#141420") }
+                canvas.drawCircle(size / 2f, size / 2f, size * 0.12f, hole)
+            }
+            return out
         }
     }
 }

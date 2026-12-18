@@ -193,7 +193,8 @@ pub struct DspPipeline {
     pub reverb_width: f32,     // 0..100
     pub reverb_echo_decay: f32,// 0..100
     pub reverb_mix: f32,       // 0..100
-    pub rotation_3d: f32,      // 0..100
+    pub rotation_3d: f32,      // 0..100 (speed)
+    pub distance_3d: f32,      // 0..100 (spatial radius/depth)
     pub pitch_semitones: f32,  // -12..+12
     pub loudness: f32,         // 0..100
     pub sound_boost: bool,
@@ -272,6 +273,7 @@ impl DspPipeline {
             reverb_echo_decay: 30.0,
             reverb_mix: 22.0,
             rotation_3d: 0.0,
+            distance_3d: 55.0,
             pitch_semitones: 0.0,
             loudness: 0.0,
             sound_boost: false,
@@ -493,21 +495,25 @@ impl DspPipeline {
                 r = mid - side;
             }
 
-            // Echoic / Angelic Virtualizer (decorrelated early reflections + subtle LFO shimmer)
+            // Poweramp-style Virtualizer (M/S stereo expand + Haas decorrelated crossfeed + spatial air)
             if virt_amt > 0.005 {
-                self.virt_phase += 2.0 * PI * 0.45 / sr_f;
+                self.virt_phase += 2.0 * PI * 0.38 / sr_f;
                 if self.virt_phase > 2.0 * PI {
                     self.virt_phase -= 2.0 * PI;
                 }
-                let mod_s = self.virt_phase.sin() as f32 * 24.0;
+                let mod_s = self.virt_phase.sin() as f32 * 18.0;
                 self.virt_l.push(l as f32);
                 self.virt_r.push(r as f32);
-                let early_l = self.virt_r.read_frac(320.0 + mod_s) * 0.48 + self.virt_l.read_frac(760.0 - mod_s) * 0.34;
-                let early_r = self.virt_l.read_frac(410.0 - mod_s) * 0.48 + self.virt_r.read_frac(890.0 + mod_s) * 0.34;
+                let haas_l = (0.0135 * sr_f) as f32;
+                let haas_r = (0.0195 * sr_f) as f32;
+                let early_l = self.virt_r.read_frac(haas_l + mod_s) * 0.42 - self.virt_l.read_frac(haas_r * 1.4 - mod_s) * 0.24;
+                let early_r = self.virt_l.read_frac(haas_r - mod_s) * 0.42 - self.virt_r.read_frac(haas_l * 1.4 + mod_s) * 0.24;
                 let mid = 0.5 * (l + r);
-                let side = 0.5 * (l - r) * (1.0 + virt_amt * 0.45);
-                l = (mid + side) * (1.0 - virt_amt * 0.14) + (early_l as f64) * virt_amt * 0.52;
-                r = (mid - side) * (1.0 - virt_amt * 0.14) + (early_r as f64) * virt_amt * 0.52;
+                let side = 0.5 * (l - r) * (1.0 + virt_amt * 1.45);
+                let out_l = mid * (1.0 + virt_amt * 0.06) + side + (early_l as f64) * virt_amt * 0.55;
+                let out_r = mid * (1.0 + virt_amt * 0.06) - side + (early_r as f64) * virt_amt * 0.55;
+                l = out_l;
+                r = out_r;
             }
 
             // 6-Knob Reverb & Ping-Pong Echo
@@ -538,27 +544,29 @@ impl DspPipeline {
                 r = r * (1.0 - rev_mix as f64 * 0.42) + out_wr * rev_mix as f64;
             }
 
-            // 3D Sound Rotation (smooth azimuth + ITD orbiting around listener)
+            // 3D Surrounding Audio (Rotation Speed + Spatial Distance / Rear-Head Depth)
             if rot_amt > 0.005 {
-                let speed_hz = 0.14 + rot_amt * 1.25;
+                let dist_amt = (self.distance_3d as f64 / 100.0).clamp(0.15, 1.0);
+                let speed_hz = 0.08 + rot_amt * 1.65;
                 self.rot_phase += 2.0 * PI * speed_hz / sr_f;
                 if self.rot_phase > 2.0 * PI {
                     self.rot_phase -= 2.0 * PI;
                 }
-                let pan = self.rot_phase.sin() * rot_amt; // -rot_amt .. +rot_amt
-                let depth = self.rot_phase.cos();
+                let pan = self.rot_phase.sin() * dist_amt;
+                let depth = self.rot_phase.cos(); // +1 front, -1 behind
                 self.rot_l.push(l as f32);
                 self.rot_r.push(r as f32);
-                let itd_max = (sr_f * 0.00055) as f32; // ~0.55ms max ITD
+                let itd_max = (sr_f * (0.00035 + dist_amt * 0.00060)) as f32;
                 let dl = if pan > 0.0 { (pan as f32) * itd_max } else { 0.0 };
                 let dr = if pan < 0.0 { (-pan as f32) * itd_max } else { 0.0 };
                 let rl = self.rot_l.read_frac(dl) as f64;
                 let rr = self.rot_r.read_frac(dr) as f64;
-                let g_l = 1.0 - pan.max(0.0) * 0.38;
-                let g_r = 1.0 - (-pan).max(0.0) * 0.38;
-                let cross = 0.14 * (1.0 - depth * 0.5) * rot_amt;
-                l = rl * g_l + rr * cross;
-                r = rr * g_r + rl * cross;
+                let g_l = 1.0 - pan.max(0.0) * (0.25 + dist_amt * 0.40);
+                let g_r = 1.0 - (-pan).max(0.0) * (0.25 + dist_amt * 0.40);
+                let rear_atten = 1.0 - ((1.0 - depth) * 0.5 * dist_amt * 0.22);
+                let cross = (0.08 + dist_amt * 0.14) * (1.0 - depth * 0.45);
+                l = (rl * g_l + rr * cross) * rear_atten;
+                r = (rr * g_r + rl * cross) * rear_atten;
             }
 
             if self.mono_enabled {

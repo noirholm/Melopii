@@ -27,6 +27,7 @@ class MelopiiService : Service() {
 
     private var mediaSession: MediaSession? = null
     private var lastArtPath: String? = null
+    private var lastArtUrl: String? = null
     private var lastArtBitmap: Bitmap? = null
 
     override fun onCreate() {
@@ -58,6 +59,14 @@ class MelopiiService : Service() {
     }
 
     private fun broadcastAction(action: String) {
+        if (!MainActivity.isActive) {
+            val wake = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("pending_media_action", action)
+            }
+            runCatching { startActivity(wake) }
+            return
+        }
         sendBroadcast(Intent("com.nholm.melopii.MEDIA_ACTION").apply {
             setPackage(packageName)
             putExtra("action", action)
@@ -83,15 +92,33 @@ class MelopiiService : Service() {
         val artist = intent?.getStringExtra("artist") ?: "Nholm Rust DSP Engine"
         val playing = intent?.getBooleanExtra("playing", false) ?: false
         val path = intent?.getStringExtra("path")
+        val artUrl = intent?.getStringExtra("artUrl")
         val durationMs = intent?.getLongExtra("durationMs", -1L) ?: -1L
         val posMs = intent?.getLongExtra("posMs", -1L) ?: -1L
 
-        if (path != null && path != lastArtPath) {
+        val artKeyChanged = (path != lastArtPath) || (artUrl != lastArtUrl)
+        if (artKeyChanged) {
             lastArtPath = path
-            lastArtBitmap = loadArtBitmap(path)
-        } else if (path == null) {
-            lastArtPath = null
-            lastArtBitmap = null
+            lastArtUrl = artUrl
+            lastArtBitmap = loadArtBitmap(path, artUrl)
+            if (lastArtBitmap == null && !artUrl.isNullOrBlank() && artUrl.startsWith("http")) {
+                Thread {
+                    val fetched = fetchAndCacheArt(artUrl)
+                    if (fetched != null && artUrl == lastArtUrl) {
+                        lastArtBitmap = fetched
+                        val refresh = Intent(this, MelopiiService::class.java).apply {
+                            putExtra("title", title)
+                            putExtra("artist", artist)
+                            putExtra("playing", playing)
+                            if (path != null) putExtra("path", path)
+                            putExtra("artUrl", artUrl)
+                            if (durationMs > 0) putExtra("durationMs", durationMs)
+                            if (posMs >= 0) putExtra("posMs", posMs)
+                        }
+                        runCatching { startService(refresh) }
+                    }
+                }.start()
+            }
         }
 
         mediaSession?.apply {
@@ -149,7 +176,18 @@ class MelopiiService : Service() {
                 .setShowActionsInCompactView(0, 1, 2)
         }
 
-        startForeground(NOTIF_ID, builder.build())
+        val notif = builder.build()
+        startForeground(NOTIF_ID, notif)
+        if (!playing) {
+            // Satisfy startForegroundService() contract first, then detach when paused
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(false)
+            }
+            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notif)
+        }
         return START_STICKY
     }
 
@@ -161,11 +199,41 @@ class MelopiiService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun loadArtBitmap(path: String): Bitmap? {
-        val customFile = java.io.File(java.io.File(filesDir, "custom_covers"), "${path.hashCode()}.jpg")
-        if (customFile.exists()) {
-            runCatching { BitmapFactory.decodeFile(customFile.absolutePath) }.getOrNull()?.let { return it }
+    private fun fetchAndCacheArt(artUrl: String): Bitmap? {
+        return try {
+            val dir = java.io.File(filesDir, "online_art_cache").apply { if (!exists()) mkdirs() }
+            val cacheFile = java.io.File(dir, "${artUrl.hashCode()}.jpg")
+            if (!cacheFile.exists()) {
+                val conn = (java.net.URL(artUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 6000
+                }
+                if (conn.responseCode == 200) {
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (bytes.isNotEmpty()) cacheFile.writeBytes(bytes)
+                }
+                conn.disconnect()
+            }
+            if (cacheFile.exists()) BitmapFactory.decodeFile(cacheFile.absolutePath) else null
+        } catch (_: Exception) {
+            null
         }
+    }
+
+    private fun loadArtBitmap(path: String?, artUrl: String?): Bitmap? {
+        if (!path.isNullOrBlank()) {
+            val customFile = java.io.File(java.io.File(filesDir, "custom_covers"), "${path.hashCode()}.jpg")
+            if (customFile.exists()) {
+                runCatching { BitmapFactory.decodeFile(customFile.absolutePath) }.getOrNull()?.let { return it }
+            }
+        }
+        if (!artUrl.isNullOrBlank()) {
+            val cacheFile = java.io.File(java.io.File(filesDir, "online_art_cache"), "${artUrl.hashCode()}.jpg")
+            if (cacheFile.exists()) {
+                runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()?.let { return it }
+            }
+        }
+        if (path.isNullOrBlank() || path.startsWith("online://") || path.startsWith("http")) return null
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(path)

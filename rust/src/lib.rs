@@ -190,6 +190,13 @@ pub extern "C" fn sw_set_advanced_fx(rotation_3d: f32, pitch_semitones: f32, lou
 }
 
 #[no_mangle]
+pub extern "C" fn sw_set_3d_audio(rotation_speed: f32, distance: f32) {
+    let mut dsp = PLAYER.shared.dsp.lock();
+    dsp.rotation_3d = rotation_speed.clamp(0.0, 100.0);
+    dsp.distance_3d = distance.clamp(0.0, 100.0);
+}
+
+#[no_mangle]
 pub extern "C" fn sw_set_sound_modes(sound_boost: bool, sound_optimize: bool) {
     let mut dsp = PLAYER.shared.dsp.lock();
     dsp.sound_boost = sound_boost;
